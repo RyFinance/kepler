@@ -32,7 +32,6 @@ def test_stellar_distances():
     assert len(xyz) == 11805
     assert d[names.index("Proxima Centauri")] / c.LY == pytest.approx(4.23, abs=0.02)
     assert c.CENTER / c.LY == pytest.approx(26093, abs=4)
-    assert c.disk_rgb(128).shape == (128, 128, 3)
 
 
 def test_scale_explorer():
@@ -66,4 +65,71 @@ def test_scale_explorer():
     view.step()
     assert view.jd > jd
     win.play.click()
+    win.close()
+
+
+def test_perspective_and_occlusion():
+    from kepler import scene
+
+    cam = scene.Camera(201, 201, 1, 0, 0, np.zeros(3), np.zeros(2))
+    xy = cam.pixel(np.array([[0.2, 0, 1], [0.2, 0, 2]]))
+    assert xy[0, 0] - 100.5 == pytest.approx(2 * (xy[1, 0] - 100.5))
+
+    def sphere(z, color):
+        return np.r_[0.0, 0.0, z, 0.25, 1, color, 0.0, 0.0, -1.0, np.eye(3).ravel()]
+
+    front = sphere(2.0, [240.0, 10.0, 10.0])
+    rear = sphere(3.0, [10.0, 10.0, 240.0])
+    for bodies in [[front, rear], [rear, front]]:
+        image = scene.render(cam, [], [], bodies)
+        center = image.pixelColor(100, 100)
+        assert center.red() > 200 and center.blue() < 20
+
+
+def test_galaxy_depth():
+    from kepler import scene
+
+    xyz, rgb = scene.galaxy()
+    assert xyz.shape == rgb.shape
+    assert np.std(xyz[:, 2]) > 0.02
+    cam = scene.Camera(370, 270, 63000 * c.LY, 25, 90, c.GAL[0] * c.CENTER, np.zeros(2))
+    points, core = scene.volume(cam)
+    assert cam.visible(core)
+    projected = cam.pixel(points[:, :3])
+    sx, sy = np.std(projected, axis=0)
+    assert 1 < sy < sx / 4
+    assert np.ptp(points[:, 2]) > 1
+
+
+def test_tracking_and_tour():
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from kepler import scene
+    from kepler.desktop import app
+    from kepler.universe import PRESETS, Universe
+
+    a = app()
+    win = Universe()
+    win.show()
+    a.processEvents()
+    view = win.space
+    win.follow_box.activated.emit(7)
+    assert view.follow == 6
+    start = view.zoom
+    assert 10**start == pytest.approx(scene.RADII[6] * 3.45)
+    before = view.grab().toImage()
+    QTest.mousePress(view, Qt.LeftButton, pos=QPoint(320, 260))
+    QTest.mouseMove(view, QPoint(500, 412))
+    QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(500, 412))
+    assert view.tilt > 80 and view.grab().toImage() != before
+    win.tour.click()
+    assert view.zoom == start
+    for _ in range(230):
+        view.last -= 0.12
+        view.step()
+        if not view.touring:
+            break
+    assert view.follow is None and not view.touring
+    assert view.zoom == pytest.approx(np.log10(PRESETS[-1][1]))
     win.close()

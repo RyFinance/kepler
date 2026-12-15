@@ -16,7 +16,6 @@ from astropy.coordinates import (
     get_body_barycentric_posvel,
 )
 from astropy.time import Time
-from scipy.ndimage import map_coordinates
 from scipy.spatial.transform import Rotation, Slerp
 
 LY = u.lyr.to(u.au)
@@ -113,65 +112,4 @@ def stars():
         color,
         [r["name"] for r in data],
         np.array([int(r["proper"]) for r in data]),
-    )
-
-
-def disk_rgb(n=1440):
-    """Illustrative barred exponential disk. A continuous field, no star positions."""
-    # x points toward Galactic centre; y towards l=90 deg. Units of disk radius.
-    ax = np.linspace(-1.13, 1.13, n, dtype="f")
-    x, y = ax[None, :], -ax[:, None]
-    r = np.hypot(x, y)
-    phi = np.arctan2(y, x)
-    angle = phi - 4.1 * np.log(0.1 + r)
-    rng = np.random.default_rng(312)
-
-    def field():
-        total = 0
-        for k, weight in [
-            (18, 0.42),
-            (50, 0.35),
-            (140, 0.3),
-            (400, 0.25),
-            (1000, 0.21),
-        ]:
-            grid = rng.standard_normal((k, k), dtype="f")
-            total = total + weight * map_coordinates(
-                grid,
-                [(y + 1.3 + x * 0.1) * k * 0.42, (x + 1.3 + y * 0.1) * k * 0.42],
-                order=1,
-                mode="wrap",
-            )
-        return total
-
-    texture = field()
-    phase = angle + 0.13 * texture + 0.075 * np.sin(7 * phi + 4 * r)
-    arm = (0.5 + 0.5 * np.cos(4 * phase)) ** 4
-    dust = (0.5 + 0.5 * np.cos(4 * phase - 0.74)) ** 9
-    disk = np.clip((1.04 - r) * 6, 0, 1) ** 1.6 * np.exp(-1.75 * r)
-    knots = np.exp(0.8 * texture + 0.24 * rng.standard_normal((n, n), dtype="f"))
-    light = (
-        disk
-        * (0.4 + 0.38 * knots + arm * (1.15 + 1.9 * knots))
-        * np.clip((r - 0.06) * 6, 0, 1)
-    )
-    light *= np.exp(-1.22 * dust * np.clip(1 + texture, 0, 3))
-    u = x * 0.89 - y * 0.456
-    v = x * 0.456 + y * 0.89
-    core = (
-        2.5 * np.exp(-np.hypot(u * 5, v * 13))
-        + 1.2 * np.exp(-r * 9)
-        + 4 * np.exp(-r * 46)
-    )
-    core *= 1 + 0.12 * texture
-    rgb = np.stack(
-        [
-            0.49 * light + core * 1.64,
-            0.68 * light + core * 1.03,
-            0.9 * light + core * 0.58,
-        ],
-        axis=-1,
-    )
-    return np.ascontiguousarray(
-        np.clip(255 * (1 - np.exp(-0.78 * rgb)), 0, 255).astype("uint8")
     )

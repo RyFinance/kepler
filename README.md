@@ -21,16 +21,19 @@ open ~/Applications/Kepler.app
 
 The unsigned launcher uses this checkout. Keep it and its virtual environment in place. Rerun the installer if you move the folder. For terminal launch use `uv run --frozen kepler desktop`. This build was exercised on arm64 macOS with Python 3.12. It requires no paid service, LLM, account or discrete GPU. Raw observations and run history live under `~/Library/Application Support/Kepler`. Override with `KEPLER_HOME` before launching. Initial data acquisition contacts public archives. Cached runs and campaigns work offline.
 
-## Travel from Mercury to the Milky Way
+## Explore the Solar System and Milky Way in 3D
 
-Click **Solar System** or press **⌘U** in the workstation. Start **Zoom out tour** to pull back continuously until the whole disk fits. Press **5** to jump there, **2** for the full planetary system or **1** for the inner planets. Keys **3** and **4** show the estimated Oort cloud boundaries and nearby catalogue stars. You can also launch the explorer directly with `uv run --frozen kepler universe`.
+Click **Solar System** or press **⌘U** in the workstation. Start **Zoom out tour** to pull back continuously until the whole disk fits. Press **5** to jump there, **2** for the full planetary system or **1** for the inner planets. Keys **3** and **4** show the estimated Oort cloud boundaries and nearby catalogue stars. You can also launch the explorer directly with `uv run --frozen kepler universe`. Install a dedicated **Kepler Atlas** launcher on macOS with `.venv/bin/python tools/install.py --atlas`.
 
 ![Solar System at two scales](docs/Solar-System.png)
 
-- Scroll, pinch or move the logarithmic slider to zoom. Drag to change the viewing angle. Shift-drag to pan. Reset recentres the Solar System.
+- Choose **Focus body… → Saturn** or double-click a planet to follow it. Drag to orbit the planet. Try moving from above the rings to below them, then start the tour from that same position.
+- Scroll, pinch or move the logarithmic slider to zoom. Shift-drag to pan. Reset recentres the Solar System. In the Milky Way view, drag vertically to a tilt of 90° to see the disk edge-on.
 - Click Play or press Space for planetary motion. Set the simulation speed and direction beside Play. Now restores the clock. Time playback and camera travel are independent.
 - Select a planet or a labelled nearby star to inspect its distance. Inner planets are magnified in the inset. Markers are enlarged. At galactic scales the mint ring locates the Solar System.
-- Planet positions use Astropy's built-in ephemeris. The local neighbourhood uses a [credited HYG catalogue sample](NOTICE.md). The Milky Way is a **schematic density model**. Its spiral arms show context only. See [projection and assumptions](docs/Science.md#scale-explorer).
+- Planet positions use Astropy's built-in ephemeris. The local neighbourhood uses a [credited HYG catalogue sample](NOTICE.md). The Milky Way is a **schematic 3D density model**. Its spiral arms show context only. See [projection and assumptions](docs/Science.md#scale-explorer).
+
+![Saturn and the rings casting shadows in the 3D Atlas](docs/Saturn.png)
 
 ![Milky Way schematic with the Solar System marked](docs/Milky-Way.png)
 
