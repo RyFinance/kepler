@@ -1,0 +1,22 @@
+[project]
+name = "kepler-workstation"
+version = "0.1.0"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+dependencies = [
+ "numpy>=2,<3", "scipy>=1.14,<2", "astropy>=7,<9", "requests>=2.32,<3",
+ "trimesh>=4.5,<5", "pyside6-essentials>=6.8,<6.12", "pyqtgraph>=0.13.7,<0.15",
+ "matplotlib>=3.9,<4"
+]
+[project.scripts]
+kepler = "kepler.cli:main"
+[dependency-groups]
+dev = ["pytest>=8","ruff"]
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+[tool.setuptools]
+packages = ["kepler"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

@@ -1,0 +1,202 @@
+import argparse
+import json
+import platform
+import sys
+from pathlib import Path
+
+from . import lab
+from . import store as s
+
+
+def config(arg):
+    return json.loads(Path(arg).read_text())
+
+
+def execute(a):
+    cmd = a.command
+    action = a.action
+    key = a.key
+    if cmd == "atlas" and action == "lookup":
+        from .atlas import lookup
+
+        return lookup(key, a.refresh)
+    if cmd == "evolution":
+        from . import evolution
+
+        if action == "evaluate":
+            return evolution.evaluate(config(key))
+        if action == "history":
+            return s.listing("evaluation")
+        if action == "active":
+            return evolution.active()
+        if action == "promote":
+            return evolution.promote(key)
+        if action == "rollback":
+            return evolution.rollback()
+    if cmd == "doctor":
+        return dict(
+            python=platform.python_version(),
+            machine=platform.machine(),
+            home=str(s.ROOT),
+            datasets=len(s.listing("dataset")),
+            runs=len(s.listing("run")),
+        )
+    if cmd == "sources" or (cmd == "data" and action == "search"):
+        return {
+            k: dict(name=v, products=list(s.products(k)))
+            for k, v in s.NAMES.items()
+            if (key or "").lower() in (k + " " + v).lower()
+        }
+    if cmd == "data":
+        if action == "download":
+            return s.dataset(key, a.refresh)
+        if action == "import":
+            return s.imported(key, a.files, a.name)
+        if action == "list":
+            return s.listing("dataset")
+    if cmd == "object" and action == "inspect":
+        return s.dataset(key)
+    if cmd == "experiment":
+        if action == "history":
+            return s.listing("run")
+        if action == "show":
+            return lab.load(key)
+        if action == "run":
+            conf = config(key)
+            expected = conf.pop("checksums", None)
+            snapshot = conf.pop("snapshot", [])
+            name = conf.pop("name", conf["key"])
+            if set(conf) - {"engine", "key", "params", "question", "stage"}:
+                raise ValueError("Unknown experiment fields")
+            if expected:
+                ds = next(
+                    (
+                        x
+                        for x in s.listing("dataset")
+                        if [f["sha256"] for f in x["files"]] == expected
+                    ),
+                    None,
+                )
+                if not ds and snapshot:
+                    import re
+
+                    if expected != [f["sha256"] for f in snapshot]:
+                        raise ValueError("Manifest does not match")
+                    for f in snapshot:
+                        if not re.fullmatch("[0-9a-f]{64}", f["sha256"]):
+                            raise ValueError("Invalid digest")
+                        path = Path(key).parent / "sources" / f["sha256"]
+                        if s.sha(path) != f["sha256"]:
+                            raise ValueError("Altered raw data")
+                        s.acquire(f["role"], local=path)
+                    ds = s.register("local-" + s.uid(), name, snapshot)
+                if not ds:
+                    ds = s.dataset(conf["key"])
+                if [f["sha256"] for f in ds["files"]] != expected:
+                    raise ValueError("Archive snapshot differs from experiment")
+                conf["key"] = ds["id"]
+            return lab.run(**conf)
+    if cmd == "report" and action == "export":
+        from .reports import export
+
+        return dict(folder=export(key, a.out))
+    if cmd == "campaign":
+        if action == "create":
+            return dict(id=lab.create(config(key)))
+        if action == "list":
+            with s.db() as c:
+                return c.execute(
+                    "select id,state from jobs order by rowid desc"
+                ).fetchall()
+        if action in ("run", "resume"):
+            if a.background:
+                return dict(pid=lab.launch(key))
+            lab.worker(key)
+        elif action in ("pause", "cancel"):
+            lab.control(key, "paused" if action == "pause" else "cancelled")
+        elif action == "review":
+            return lab.review(key, a.review, a.note)
+        elif action != "status":
+            raise ValueError("Unknown campaign action")
+        return lab.status(key)
+    if cmd == "benchmark" and action == "run":
+        from .benchmark import benchmark
+
+        return benchmark(a.out)
+    if (cmd, action) in [
+        ("parallax", "reconstruct"),
+        ("parallax", "period"),
+        ("parallax", "validate"),
+        ("track", "detect"),
+        ("track", "identify"),
+        ("transit", "vet"),
+        ("transit", "search"),
+        ("anomaly", "scan"),
+    ]:
+        engine = "period" if action == "period" else cmd
+        params = json.loads(a.params)
+        if a.convex:
+            params["convex"] = True
+        if a.boot is not None:
+            params["boot"] = a.boot
+        result = lab.run(engine, key, params, a.question)
+        if action in ["period", "validate", "identify", "vet"] or a.full:
+            return lab.load(result["id"])
+        return result
+    raise ValueError("Unknown command or action. See kepler --help")
+
+
+def main():
+    p = argparse.ArgumentParser(
+        prog="kepler",
+        description="Local astronomical research workstation",
+        epilog="Actions: sources list | data search/download/import/list | object inspect | parallax period/reconstruct/validate | transit search/vet | track detect/identify | anomaly scan | campaign create/list/run/status/pause/resume/cancel/review | experiment history/show/run | benchmark run | report export",
+    )
+    p.add_argument(
+        "command",
+        nargs="?",
+        default="desktop",
+        choices=[
+            "atlas",
+            "evolution",
+            "desktop",
+            "doctor",
+            "sources",
+            "object",
+            "data",
+            "parallax",
+            "track",
+            "transit",
+            "anomaly",
+            "campaign",
+            "experiment",
+            "benchmark",
+            "report",
+        ],
+    )
+    p.add_argument("action", nargs="?")
+    p.add_argument("key", nargs="?")
+    p.add_argument("files", nargs="*")
+    for name in ["refresh", "convex", "full", "background"]:
+        p.add_argument("--" + name, action="store_true")
+    p.add_argument("--params", default="{}", help="JSON parameter object")
+    p.add_argument("--question", default="")
+    p.add_argument("--boot", type=int)
+    p.add_argument("--name")
+    p.add_argument("--note", default="")
+    p.add_argument("--review", choices=lab.REVIEWS)
+    p.add_argument("--out", default="exports")
+    a = p.parse_args()
+    if a.command == "desktop":
+        from .desktop import start
+
+        return start()
+    try:
+        print(s.dumps(execute(a)))
+    except Exception as e:
+        print(s.dumps(dict(error=f"{type(e).__name__}: {e}")), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

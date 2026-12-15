@@ -1,0 +1,124 @@
+{
+  "eunomia": [
+    {
+      "role": "damit",
+      "source": "https://damit.cuni.cz/light_curves/exportAllForAsteroid/108/plaintext",
+      "sha256": "dba76d1caee70c1bf50a29823ae01d489afbf998f5e6f26b5ec2be43593bec5b",
+      "bytes": 1088032,
+      "acquired": "2026-12-15T03:04:23.310114+00:00"
+    },
+    {
+      "role": "citations",
+      "source": "https://damit.cuni.cz/light_curves/lcRef/108",
+      "sha256": "7e1241b9911bd1edd8e434056d0ba4cb51327bb7c98b0d2e19dfe97d6db0a839",
+      "bytes": 3612,
+      "acquired": "2026-12-15T03:04:24.178342+00:00"
+    },
+    {
+      "role": "reference_shape",
+      "source": "https://damit.cuni.cz/stored_files/open/92/shape.txt",
+      "sha256": "409cc2f8e01b089c5fb7c31649c2bad4dd11417f9f562671b54187fed851cc49",
+      "bytes": 82627,
+      "acquired": "2026-12-15T03:04:50.083723+00:00"
+    },
+    {
+      "role": "reference_spin",
+      "source": "https://damit.cuni.cz/generated_files/open/AsteroidModel/112/spin.txt",
+      "sha256": "6bbc756c7b1d8718df9ab6fc67e82cd82b1a515567533ebf7d4f5149e3d12eb3",
+      "bytes": 39,
+      "acquired": "2026-12-15T03:04:50.722087+00:00"
+    }
+  ],
+  "tres2": [
+    {
+      "role": "lc",
+      "source": "https://archive.stsci.edu/missions/kepler/lightcurves/0114/011446443/kplr011446443-2009166043257_llc.fits",
+      "sha256": "10bfca91bdd928deda2e638de7a27cdc940b879452408a96b5be6146944639e9",
+      "bytes": 192960,
+      "acquired": "2026-12-15T03:04:40.453472+00:00"
+    },
+    {
+      "role": "catalogue",
+      "source": "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query=select+pl_name%2Cpl_orbper%2Cpl_tranmid%2Cpl_trandep%2Cpl_trandur%2Cpl_refname+from+ps+where+pl_name%3D%27TrES-2+b%27+and+default_flag%3D1&format=json",
+      "sha256": "76067bc2b84fdd8875a7d9da755fa815d0285e056c75f4dc008a2a52303006ff",
+      "bytes": 272,
+      "acquired": "2026-12-15T03:08:15.586246+00:00"
+    }
+  ],
+  "hatp7": [
+    {
+      "role": "lc",
+      "source": "https://archive.stsci.edu/missions/kepler/lightcurves/0106/010666592/kplr010666592-2009166043257_llc.fits",
+      "sha256": "37faa7dc82fa5d9ec6d794369d93def0d78a49c91e61cf19bb4cafe571bb8f6c",
+      "bytes": 192960,
+      "acquired": "2026-12-15T03:04:41.296605+00:00"
+    },
+    {
+      "role": "catalogue",
+      "source": "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query=select+pl_name%2Cpl_orbper%2Cpl_tranmid%2Cpl_trandep%2Cpl_trandur%2Cpl_refname+from+ps+where+pl_name%3D%27HAT-P-7+b%27+and+default_flag%3D1&format=json",
+      "sha256": "faf79d877e776b63382a436540150ba732ae23d8a192b13c03139296029d57e0",
+      "bytes": 273,
+      "acquired": "2026-12-15T03:08:21.952504+00:00"
+    }
+  ],
+  "wasp18": [
+    {
+      "role": "lc",
+      "source": "https://archive.stsci.edu/missions/tess/tid/s0002/0000/0001/0010/0827/tess2018234235059-s0002-0000000100100827-0121-s_lc.fits",
+      "sha256": "9e83d10406a7ee0274409cd19f39857abbadfbe907e0a1f033d18c00136b0c7b",
+      "bytes": 2004480,
+      "acquired": "2026-12-15T03:08:29.715904+00:00"
+    },
+    {
+      "role": "catalogue",
+      "source": "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query=select+pl_name%2Cpl_orbper%2Cpl_tranmid%2Cpl_trandep%2Cpl_trandur%2Cpl_refname+from+ps+where+pl_name%3D%27WASP-18+b%27+and+default_flag%3D1&format=json",
+      "sha256": "7a5dac31fc38fbc76eeb3ee30ff7237d2ca459ddbf5c39ec28aa934a69c5ccab",
+      "bytes": 316,
+      "acquired": "2026-12-15T03:08:23.388361+00:00"
+    }
+  ],
+  "hecuba": [
+    {
+      "role": "image",
+      "source": "https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/2019/0128/379734/ztf_20190128379734_000522_zr_c03_o_q2_sciimg.fits?center=163.344%2C9.137&size=0.075",
+      "sha256": "246f503a21483cb70b6dbb50efb0248d2201329c1eb06576c8aaf32a79e6c687",
+      "bytes": 240154,
+      "acquired": "2026-12-15T03:07:51.894007+00:00"
+    },
+    {
+      "role": "image",
+      "source": "https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/2019/0128/416979/ztf_20190128416979_001516_zr_c09_o_q2_sciimg.fits?center=163.344%2C9.137&size=0.075",
+      "sha256": "f946ffb31e6c171c7f7d0fe6865f1262d2bb4f784e124fb9e79adfb695818509",
+      "bytes": 241735,
+      "acquired": "2026-12-15T03:07:53.082113+00:00"
+    },
+    {
+      "role": "image",
+      "source": "https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/2019/0128/421285/ztf_20190128421285_000522_zg_c03_o_q2_sciimg.fits?center=163.344%2C9.137&size=0.075",
+      "sha256": "e5509a317aa2b5d665152bf6178e25e12ac8d337b183516a9eedf191a0499217",
+      "bytes": 240724,
+      "acquired": "2026-12-15T03:07:54.404628+00:00"
+    },
+    {
+      "role": "image",
+      "source": "https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/2019/0128/464769/ztf_20190128464769_000522_zg_c03_o_q2_sciimg.fits?center=163.344%2C9.137&size=0.075",
+      "sha256": "5dac6e772700c4e6bb631a354015d3ee533333251d43279a881ff37cdd05aa2d",
+      "bytes": 240567,
+      "acquired": "2026-12-15T03:07:55.937114+00:00"
+    },
+    {
+      "role": "image",
+      "source": "https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/2019/0128/499861/ztf_20190128499861_001516_zg_c09_o_q2_sciimg.fits?center=163.344%2C9.137&size=0.075",
+      "sha256": "327487f1310b836ecec96e18f1364e958fd45ebf6cda1b741f4f20e99db3f860",
+      "bytes": 236958,
+      "acquired": "2026-12-15T03:07:57.710109+00:00"
+    },
+    {
+      "role": "ephemeris",
+      "source": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27108%3B%27&CENTER=%27I41%27&TLIST=%272458511.879919011%27%2C%272458511.917175911%27%2C%272458511.921469911%27%2C%272458511.965057911%27%2C%272458512.000046311%27&QUANTITIES=%271%2C36%27&ANG_FORMAT=DEG&CSV_FORMAT=YES&EXTRA_PREC=YES&CAL_FORMAT=JD&TIME_DIGITS=FRACSEC",
+      "sha256": "d5cb10f69a2d22a4ddc3a08a10a211fb340593f817928bc58538293a9fc6deb9",
+      "bytes": 9520,
+      "acquired": "2026-12-15T03:08:14.255759+00:00"
+    }
+  ]
+}

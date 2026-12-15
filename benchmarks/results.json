@@ -1,0 +1,399 @@
+{
+  "versions": {
+    "kepler-workstation": "0.1.0",
+    "astropy": "8.0.3",
+    "scipy": "1.18.1",
+    "numpy": "2.5.5",
+    "trimesh": "4.12.2"
+  },
+  "platform": "arm64",
+  "runs": [
+    {
+      "key": "eunomia",
+      "engine": "parallax",
+      "params": {
+        "convex": true,
+        "boot": 10
+      },
+      "seconds": 22.515936167008476,
+      "id": "36819a9bdab64eed",
+      "points": 9842,
+      "reference": "DAMIT 112 • Kaasalainen et al. (2002), A. Nathues (2005), Hanuš et al. (2013) • https://damit.cuni.cz/asteroid_models/view/112",
+      "period_h": 6.0827536642996956,
+      "pole_deg": [
+        356.0839096850062,
+        -70.10772622637116
+      ],
+      "period_delta_s": 0.0023914789029078065,
+      "pole_error_deg": 4.001695062261187,
+      "axis_ratios": [
+        1.384826140106199,
+        1.0,
+        0.6108463441110928
+      ],
+      "reference_ratios": [
+        1.3375532359801572,
+        1.0,
+        0.9223954355072015
+      ],
+      "normalized_volume_ratio": 0.6241632868201018,
+      "support_rms": 0.05713549812007625,
+      "train_rms": 0.02301821397880808,
+      "held_rms": 0.025868123789547868,
+      "constant_held_rms": 0.13698853839169342,
+      "model": "Convex hull",
+      "ref_period_h": 6.082753,
+      "ref_pole": [
+        3.0,
+        -67.0
+      ],
+      "bootstrap_period_h": [
+        6.082753873589892,
+        6.082753818208074,
+        6.08275379849227,
+        6.082753713935323,
+        6.082753585367281,
+        6.082753580972278,
+        6.082753732999486,
+        6.082753783282564,
+        6.082753962976503,
+        6.082753601233835
+      ],
+      "bootstrap_scale_c": [
+        0.6863418354331706,
+        0.7232361607078519,
+        0.9961426201922088,
+        0.5944971801969575,
+        0.739121789348202,
+        0.7798016523901388,
+        0.6240818803803577,
+        0.5931811693571106,
+        0.8186346066472823,
+        0.6769401601874223
+      ]
+    },
+    {
+      "key": "eunomia",
+      "engine": "parallax",
+      "params": {
+        "boot": 6
+      },
+      "seconds": 20.378394500003196,
+      "id": "e3992abe53ae484f",
+      "points": 9842,
+      "reference": "DAMIT 112 • Kaasalainen et al. (2002), A. Nathues (2005), Hanuš et al. (2013) • https://damit.cuni.cz/asteroid_models/view/112",
+      "period_h": 6.082753852047272,
+      "pole_deg": [
+        350.4572613576618,
+        -67.01835933155309
+      ],
+      "period_delta_s": 0.0030673701786554375,
+      "pole_error_deg": 4.890730983243537,
+      "axis_ratios": [
+        1.3910210685562674,
+        1.0,
+        0.7705501017569372
+      ],
+      "reference_ratios": [
+        1.3375532359801572,
+        1.0,
+        0.9223954355072015
+      ],
+      "normalized_volume_ratio": 0.7763659435625981,
+      "support_rms": 0.04125260419936609,
+      "train_rms": 0.027886405703151484,
+      "held_rms": 0.03027565304164925,
+      "constant_held_rms": 0.13698853839169342,
+      "model": "Triaxial ellipsoid",
+      "ref_period_h": 6.082753,
+      "ref_pole": [
+        3.0,
+        -67.0
+      ],
+      "bootstrap_period_h": [
+        6.082754368729404,
+        6.082753826351398,
+        6.082753880966375,
+        6.08275385267897,
+        6.082753793484545,
+        6.082753674800651
+      ],
+      "bootstrap_scale_c": [
+        0.8904747882417712,
+        0.8555184108965269,
+        0.9995401933726312,
+        0.8157312767452626,
+        0.9844855404221835,
+        0.8811083883718789
+      ]
+    },
+    {
+      "key": "tres2",
+      "engine": "transit",
+      "params": {
+        "window": 1.2
+      },
+      "seconds": 0.5529335000028368,
+      "id": "e8e83e5e14294331",
+      "points": 1410,
+      "period_d": 2.4718416692145846,
+      "catalogue": {
+        "pl_name": "TrES-2 b",
+        "pl_orbper": 2.47063,
+        "pl_tranmid": null,
+        "pl_trandep": 1.6,
+        "pl_trandur": null,
+        "pl_refname": "<a refstr=STASSUN_ET_AL__2017 href=https://ui.adsabs.harvard.edu/abs/2017AJ....153..136S/abstract target=ref>Stassun et al. 2017</a>"
+      },
+      "period_delta_d": 0.0012116692145847097,
+      "depth": 0.011990044824804388,
+      "depth_err": 9.114847154377382e-06,
+      "duration_h": 1.08,
+      "epoch_bjd_tdb": 2454965.640008192,
+      "events_sampled": 14,
+      "score": 1315.4411282745646,
+      "flags": []
+    },
+    {
+      "key": "hatp7",
+      "engine": "transit",
+      "params": {
+        "window": 1.2
+      },
+      "seconds": 0.6839900829945691,
+      "id": "faafd1259df54dea",
+      "points": 1434,
+      "period_d": 2.2035268938921995,
+      "catalogue": {
+        "pl_name": "HAT-P-7 b",
+        "pl_orbper": 2.20474,
+        "pl_tranmid": null,
+        "pl_trandep": 0.6,
+        "pl_trandur": null,
+        "pl_refname": "<a refstr=STASSUN_ET_AL__2017 href=https://ui.adsabs.harvard.edu/abs/2017AJ....153..136S/abstract target=ref>Stassun et al. 2017</a>"
+      },
+      "period_delta_d": -0.0012131061078006766,
+      "depth": 0.006181314047963385,
+      "depth_err": 8.520146075880694e-06,
+      "duration_h": 3.1104,
+      "epoch_bjd_tdb": 2454965.390453649,
+      "events_sampled": 14,
+      "score": 725.4939050237407,
+      "flags": [
+        "Possible secondary eclipse or insufficient phase coverage"
+      ]
+    },
+    {
+      "key": "wasp18",
+      "engine": "transit",
+      "params": {
+        "window": 1.2
+      },
+      "seconds": 3.274765042006038,
+      "id": "7611a18dfb9946df",
+      "points": 18299,
+      "period_d": 0.9413355810952823,
+      "catalogue": {
+        "pl_name": "WASP-18 b",
+        "pl_orbper": 0.94145223,
+        "pl_tranmid": 2456740.8056,
+        "pl_trandep": 1.041,
+        "pl_trandur": 2.21,
+        "pl_refname": "<a refstr=CORT_EACUTE_S_ZULETA_ET_AL__2020 href=https://ui.adsabs.harvard.edu/abs/2020A&A...636A..98C/abstract target=ref>Cort&eacute;s-Zuleta et al. 2020</a>"
+      },
+      "period_delta_d": -0.00011664890471774214,
+      "depth": 0.009680157363154522,
+      "depth_err": 1.6820801938420717e-05,
+      "duration_h": 2.0303999999999998,
+      "epoch_bjd_tdb": 2458354.459807262,
+      "events_sampled": 28,
+      "score": 575.4872685970987,
+      "flags": [
+        "Possible secondary eclipse or insufficient phase coverage"
+      ]
+    },
+    {
+      "key": "tres2",
+      "engine": "anomaly",
+      "params": {},
+      "seconds": 0.036916709010256454,
+      "id": "81dc0237c1a049dd",
+      "points": 1410,
+      "events": 15,
+      "top": [
+        {
+          "time": 2454977.9988831636,
+          "robust_z": -273.63745460602854,
+          "points": 5,
+          "span_h": 1.961681004613638
+        },
+        {
+          "time": 2454975.52634738,
+          "robust_z": -271.40525821249474,
+          "points": 4,
+          "span_h": 1.4712592363357544
+        },
+        {
+          "time": 2454980.47141739,
+          "robust_z": -269.69156544286864,
+          "points": 4,
+          "span_h": 1.4712597951292992
+        },
+        {
+          "time": 2454973.05381015,
+          "robust_z": -269.54624930577495,
+          "points": 4,
+          "span_h": 1.471262477338314
+        }
+      ]
+    },
+    {
+      "key": "hecuba",
+      "engine": "track",
+      "params": {},
+      "seconds": 0.38137637497857213,
+      "id": "ac8dffdf87274126",
+      "points": 5,
+      "tracks": [
+        {
+          "rate_arcsec_h": [
+            -18.196629173866345,
+            5.367771283288988
+          ],
+          "rms_arcsec": 0.043192765829869466,
+          "table": {
+            "frame": [
+              1,
+              3,
+              4,
+              5
+            ],
+            "jd_utc": [
+              2458511.879919011,
+              2458511.921469911,
+              2458511.965057911,
+              2458512.000046311
+            ],
+            "ra_deg": [
+              163.35392381495845,
+              163.34880447760912,
+              163.34346999749138,
+              163.33915618348598
+            ],
+            "dec_deg": [
+              9.133456107161628,
+              9.13493625999797,
+              9.136483969055785,
+              9.137760236264425
+            ],
+            "residual_arcsec": [
+              0.02264987293694873,
+              0.037438110660403964,
+              0.06278457168676536,
+              0.040074041028633524
+            ],
+            "separation_arcsec": [
+              0.0872501503342131,
+              0.0511163328055434,
+              0.1296728174551172,
+              0.0459909609874732
+            ],
+            "ra_3sigma_arcsec": [
+              0.004,
+              0.004,
+              0.004,
+              0.004
+            ],
+            "dec_3sigma_arcsec": [
+              0.002,
+              0.002,
+              0.002,
+              0.002
+            ]
+          },
+          "match": "(108) Hecuba · Horizons I41"
+        }
+      ],
+      "sources": [
+        22,
+        23,
+        14,
+        14,
+        8
+      ]
+    }
+  ],
+  "synthetic_transits": [
+    {
+      "window": 0,
+      "injected_period_d": null,
+      "injected_depth": 0,
+      "period_d": 9.952073459718374,
+      "depth": 0.0002811161768837339,
+      "snr": 11.115875172599628,
+      "detected": true,
+      "flags": [
+        "Fewer than three sampled events"
+      ]
+    },
+    {
+      "window": 0,
+      "injected_period_d": 1.61,
+      "injected_depth": 0.0005,
+      "period_d": 1.6102201240552265,
+      "depth": 0.0005021700032146353,
+      "snr": 82.4986000725264,
+      "detected": true,
+      "flags": []
+    },
+    {
+      "window": 0,
+      "injected_period_d": 3.18,
+      "injected_depth": 0.001,
+      "period_d": 3.1781099031432536,
+      "depth": 0.001012141345357933,
+      "snr": 124.1323183667096,
+      "detected": true,
+      "flags": []
+    },
+    {
+      "window": 1.2,
+      "injected_period_d": null,
+      "injected_depth": 0,
+      "period_d": 9.951436968022675,
+      "depth": 0.0002795706656425366,
+      "snr": 11.156366677394024,
+      "detected": true,
+      "flags": [
+        "Fewer than three sampled events"
+      ]
+    },
+    {
+      "window": 1.2,
+      "injected_period_d": 1.61,
+      "injected_depth": 0.0005,
+      "period_d": 1.6101951273847221,
+      "depth": 0.000496571441401035,
+      "snr": 83.48225276182592,
+      "detected": true,
+      "flags": []
+    },
+    {
+      "window": 1.2,
+      "injected_period_d": 3.18,
+      "injected_depth": 0.001,
+      "period_d": 3.178418308887542,
+      "depth": 0.001009970833383733,
+      "snr": 123.86533340781091,
+      "detected": true,
+      "flags": []
+    }
+  ],
+  "synthetic_excursions": {
+    "injected": 5,
+    "recovered": 5,
+    "other_triggers": 1,
+    "amplitude": 0.001
+  },
+  "conclusion": "Development cases only. No population rates or method promotion established."
+}

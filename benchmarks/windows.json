@@ -1,0 +1,67 @@
+{
+    "id": "4e6c6bc9285b4fd3",
+    "window": 0.0,
+    "incumbent": "baseline",
+    "version": "0.1.0",
+    "rows": [
+        {
+            "key": "hatp7",
+            "split": "validation",
+            "baseline": {
+                "id": "fc4c2ab6aa734912",
+                "relative_error": 0.000550226379437338,
+                "flags": [
+                    "Possible secondary eclipse or insufficient phase coverage"
+                ],
+                "events": 14
+            },
+            "candidate": {
+                "id": "730e9ab5f13848ab",
+                "relative_error": 0.000550226379437338,
+                "flags": [],
+                "events": 14
+            }
+        },
+        {
+            "key": "tres2",
+            "split": "development",
+            "baseline": {
+                "id": "ad10fe68e63d4569",
+                "relative_error": 0.0004904292486469888,
+                "flags": [],
+                "events": 14
+            },
+            "candidate": {
+                "id": "d6b867ded8ff4409",
+                "relative_error": 0.0004785110009621389,
+                "flags": [],
+                "events": 14
+            }
+        },
+        {
+            "key": "wasp18",
+            "split": "validation",
+            "baseline": {
+                "id": "08907866bc984894",
+                "relative_error": 0.00012390315833416438,
+                "flags": [
+                    "Possible secondary eclipse or insufficient phase coverage"
+                ],
+                "events": 28
+            },
+            "candidate": {
+                "id": "1ef108ac3f8f459a",
+                "relative_error": 0.00012390315833416438,
+                "flags": [
+                    "Possible secondary eclipse or insufficient phase coverage"
+                ],
+                "events": 28
+            }
+        }
+    ],
+    "eligible": false,
+    "passed": true,
+    "improved": false,
+    "can_promote": false,
+    "created": "2026-12-15T03:21:53.214985+00:00"
+}
