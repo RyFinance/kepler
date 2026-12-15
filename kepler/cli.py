@@ -159,6 +159,7 @@ def main():
         choices=[
             "atlas",
             "evolution",
+            "universe",
             "desktop",
             "doctor",
             "sources",
@@ -187,6 +188,10 @@ def main():
     p.add_argument("--review", choices=lab.REVIEWS)
     p.add_argument("--out", default="exports")
     a = p.parse_args()
+    if a.command == "universe":
+        from .universe import start
+
+        return start()
     if a.command == "desktop":
         from .desktop import start
 

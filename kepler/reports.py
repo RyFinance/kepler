@@ -83,8 +83,27 @@ def export(rid, parent):
             lines.append(
                 f"Local group resamples ({len(periods)}) range {min(periods):.7f}–{max(periods):.7f} h"
             )
+            scales = [b["parameters"][1] for b in r["bootstrap"]]
+            lines.append(
+                f"Short-axis scale across draws {min(scales):.3f}–{max(scales):.3f} relative to the middle axis"
+            )
+        lines.append(
+            f"Strongest screening assignment {r['periods'][0]['hours']:.5f} h • test harmonics and aliases"
+        )
+        if r["status"] <= 0:
+            lines.append("WARNING • optimizer did not converge")
         if "comparison" in r:
-            lines.append(r["comparison"]["reference"])
+            ref = r["comparison"]
+            lines.extend(
+                [
+                    "Post-fit comparison • reference unavailable to the optimizer",
+                    f"Pole separation {ref['pole_error_deg']:.2f} deg • support RMS {ref['support_rms']:.4f} at unit length",
+                    f"Short / middle extent {ref['axis_ratios'][2]:.3f} vs reference {ref['reference_ratios'][2]:.3f}",
+                    f"Volume ratio at equal longest extent {ref['normalized_volume_ratio']:.3f}",
+                    "Agreement in period does not establish correct thickness or volume.",
+                    ref["reference"],
+                ]
+            )
         if "citations" in r:
             write("photometry-references.txt", r["citations"])
         g = max(
@@ -111,6 +130,7 @@ def export(rid, parent):
                 [
                     f"BLS {r['period_d']:.6f} d • epoch {r['epoch_bjd_tdb']:.5f} BJD TDB",
                     f"Depth {r['depth']:.6f} ± {r['depth_err']:.6f} • duration {r['duration_h']:.2f} h • {r['events_sampled']} events",
+                    f"Formal box S/N {r['score']:.1f} • opposite-phase and parity diagnostics in evidence.json",
                     *r["flags"],
                 ]
             )
@@ -140,6 +160,13 @@ def export(rid, parent):
         for a in r["tracks"][:5]:
             lines.append(
                 f"{a.get('match', 'Unresolved')} • RMS {a['rms_arcsec']:.3f} arcsec"
+            )
+            if "match" in a and "separation_arcsec" in a["table"]:
+                lines.append(
+                    f"Matched {len(a['table']['frame'])} of {r['points']} frames • maximum separation {max(a['table']['separation_arcsec']):.3f} arcsec"
+                )
+            lines.append(
+                f"East {a['rate_arcsec_h'][0]:+.3f}, north {a['rate_arcsec_h'][1]:+.3f} arcsec/h"
             )
         if r["tracks"]:
             ax.plot(table["ra_deg"], table["dec_deg"], "o-")

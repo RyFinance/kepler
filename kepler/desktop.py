@@ -154,6 +154,7 @@ class Workstation(W.QMainWindow):
             self.engine,
             self.target,
             space,
+            btn("Solar System", self.universe),
             btn("Discovery", self.discovery),
             btn("Import", self.import_data),
             btn("Export package", self.export),
@@ -247,6 +248,7 @@ class Workstation(W.QMainWindow):
             self.setCorner(corner, area)
         self.resizeDocks(self.docks[:2], [220, 292], Qt.Horizontal)
         self.resizeDocks([self.bottom], [338], Qt.Vertical)
+        self.action("Solar System and Milky Way", "Ctrl+U", self.universe)
         self.action("Command search", "Ctrl+K", self.palette)
         self.action("Run analysis", "Ctrl+Return", self.run)
         self.action("Play / pause", "Space", self.toggle)
@@ -564,6 +566,15 @@ class Workstation(W.QMainWindow):
             self.call(
                 ["data", "import", role, *paths], lambda d: self.catalogue(d["key"])
             )
+
+    def universe(self):
+        from .universe import Universe
+
+        if not hasattr(self, "scale_explorer"):
+            self.scale_explorer = Universe()
+        self.scale_explorer.showNormal()
+        self.scale_explorer.raise_()
+        self.scale_explorer.activateWindow()
 
     def orbit(self):
         key, ok = W.QInputDialog.getText(

@@ -15,3 +15,9 @@ The repository distributes small derived examples, acquisition links, hashes and
 ## Components
 
 Dependencies are separately installed from the lockfile. NumPy, SciPy and Astropy are BSD-family projects. Trimesh and pyqtgraph use MIT. Requests uses Apache-2.0. Matplotlib uses its own PSF-derived license. PySide6 Essentials and Shiboken are dynamically loaded, separately replaceable Qt for Python packages under their applicable LGPLv3/GPL terms. See [Qt licensing](https://www.qt.io/licensing/open-source-lgpl-obligations) and the notices in the installed packages before bundling. No Qt binaries are distributed in this repository. pytest and Ruff are MIT-licensed development tools. Consult installed distribution metadata for transitive licenses and bundled third-party notices.
+
+## Nearby-star catalogue
+
+The file `kepler/hyg40.csv.gz` contains a modified subset of David Nash / Astronexus, [HYG Stellar Database version 4.0](https://github.com/astronexus/HYG-Database/tree/main/hyg/CURRENT), under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). This catalogue adaptation remains under that same license. The software license does not replace the data license. Original [catalogue documentation](https://github.com/astronexus/HYG-Database/blob/main/hyg/README.md) credits the underlying Hipparcos, Yale Bright Star and Gliese sources.
+
+The subset retains positive distances below the missing-distance sentinel, including entries with proper names, those closer than 20 pc, brighter than magnitude 6 or with HYG IDs divisible by 20. The script selects coordinates, magnitude, colour index, ID and a display name and records whether a proper name was available. Reproduce with `python tools/hyg_sample.py hygdata_v40.csv.gz` on the [original gzip file](https://raw.githubusercontent.com/astronexus/HYG-Database/main/hyg/CURRENT/hygdata_v40.csv.gz). The source hash is pinned in the script.
