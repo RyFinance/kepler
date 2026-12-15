@@ -21,9 +21,28 @@ open ~/Applications/Kepler.app
 
 The unsigned launcher uses this checkout. Keep it and its virtual environment in place. Rerun the installer if you move the folder. For terminal launch use `uv run --frozen kepler desktop`. This build was exercised on arm64 macOS with Python 3.12. It requires no paid service, LLM, account or discrete GPU. Raw observations and run history live under `~/Library/Application Support/Kepler`. Override with `KEPLER_HOME` before launching. Initial data acquisition contacts public archives. Cached runs and campaigns work offline.
 
+## One workstation
+
+**Guide** offers six starting points. Choose a worked example to load its target and method. Check **Parameters** before running it. The first launch with an empty experiment history opens Guide. **Settings** (⌘,) lets you choose the starting workspace, control density, Atlas labels, paths, playback speed, campaign refresh interval, transit cutoff and export folder.
+
+| Workspace | How to use it |
+|---|---|
+| Research · ⌘1 | Open a dataset or past run. Inspector shows fitted values, Parameters sets up the next analysis and Evidence includes limitations and provenance. |
+| 3D Atlas · ⌘2 | Orbit a planet, examine a small body's path or zoom out to the Milky Way. Animation pauses when leaving this view. |
+| Discovery · ⌘3 | Build a local campaign, inspect task progress, review ranked results and export a shortlist. |
+| Guide · ⌘/ | Set up an example and learn which checks matter for each method. |
+
+Press **⌘K** to find commands, targets and previous runs by name, method or ID. Terms can appear in any order. The installer backs up the previous Atlas-only launcher if it matches this checkout. Both desktop commands now open the same application.
+
+![Worked examples in the Guide](docs/Guide.png)
+
 ## Explore the Solar System and Milky Way in 3D
 
-Click **Solar System** or press **⌘U** in the workstation. Start **Zoom out tour** to pull back continuously until the whole disk fits. Press **5** to jump there, **2** for the full planetary system or **1** for the inner planets. Keys **3** and **4** show the estimated Oort cloud boundaries and nearby catalogue stars. You can also launch the explorer directly with `uv run --frozen kepler universe`. Install a dedicated **Kepler Atlas** launcher on macOS with `.venv/bin/python tools/install.py --atlas`.
+Click **3D Atlas** or press **⌘2** in the workstation. Start **Zoom out tour** to pull back continuously until the whole disk fits. Press **5** to jump there, **2** for the full planetary system or **1** for the inner planets. Keys **3** and **4** show the estimated Oort cloud boundaries and nearby catalogue stars. Use `uv run --frozen kepler universe` to open Kepler on the Atlas page.
+
+From Research, choose **JPL orbit** (⌘J). Enter a small-body designation, such as 15 for Eunomia. The first lookup contacts JPL. A mint path appears in Atlas. **At epoch** returns to the catalogue time and **Orbit details** shows the original elements. The path is an approximate two-body orbit, unsuitable for pointing a telescope.
+
+![Eunomia in the Solar System](docs/Orbit.png)
 
 ![Solar System at two scales](docs/Solar-System.png)
 
@@ -41,10 +60,12 @@ Click **Solar System** or press **⌘U** in the workstation. Start **Zoom out to
 
 ### 1. Reconstruct (15) Eunomia
 
-1. Choose **(15) Eunomia** and **Retrieve**. This fetches photometry, credits and the published comparison files. Inspect the source URLs and hashes in **Atlas**. The solver only receives measured light curves.
-2. Choose **Parallax → Run analysis**. The default fits an ellipsoid. Open **Settings**, enable **Convex refinement**, choose 10 group resamples and run again. Select either experiment in History to compare. Each run takes tens of seconds on the test Mac.
+1. Choose **(15) Eunomia** and **Retrieve**. This fetches photometry, credits and the published comparison files. Inspect the source URLs and hashes in **Sources**. The solver only receives measured light curves.
+2. Choose **Parallax → Run analysis**. The default fits an ellipsoid. Open **Parameters**, enable **Convex refinement**, choose 10 group resamples and run again. Select either experiment in History to compare. Each run takes tens of seconds on the test Mac.
 3. Select a held curve. Blue points are measured intensity and the amber line joins model evaluations at actual sample times. The lower panel shows observed minus computed intensity. Click a point or press Space. Playback advances one observation per tick so gaps are compressed. Drag to orbit, scroll to zoom, and reset to return to the observer.
 4. Enable **Draws** to compare local resamples and **Reference** for a principal-frame outline from DAMIT model 112. The reference overlay is scaled and aligned for shape comparison. Open **Evidence** for alternatives, objective values and assumptions. Use **Export package** for geometry, tables, plots, source snapshot and replay configuration.
+
+For a faster first look, switch the method to **Period** to compare Lomb–Scargle power, Fourier residuals and phase dispersion. Shape fitting runs its own search on the training data.
 
 The development run used **9,842 samples in 103 dense relative curves** from [DAMIT](https://damit.cuni.cz/asteroids/view/108). The convex fit returned approximately **6.08275 hours**, a pole about **4°** from the [comparison model](https://damit.cuni.cz/asteroid_models/view/112) and an RMS of **0.02587** in held relative intensity. A constant model gave **0.13699**. The inferred short-to-middle axis ratio was **0.61** versus **0.92** for the reference. Thickness and volume remain poorly constrained. The narrow period spread among local resamples misses alias and model uncertainty.
 
@@ -53,6 +74,8 @@ The development run used **9,842 samples in 103 dense relative curves** from [DA
 ### 2. Recover a known transit
 
 Select **TrES-2 b**, then **Transit → Run analysis**. This retrieves Kepler Q1 PDCSAP photometry and a NASA Exoplanet Archive record. Inspect the folded box fit, residual scatter, time series and periodogram. The run recovered 2.47184 days versus 2.47063 days in the saved default archive record. Read quality cuts and warnings under Evidence. Repeat with a zero-day median window to disable detrending. Choose **Anomaly** to examine isolated and consecutive excursions. The known transits themselves trigger this detector.
+
+Use **Search outside dips** on a transit result to set up a second search. Check the exclusion period under **Parameters**, then choose **Run analysis**. Kepler keeps both runs. The second search excludes the fitted events from its box fit. Period aliases, residual structure and instrument noise can survive this step.
 
 ![Transit recovery](docs/Transit.png)
 
@@ -64,7 +87,12 @@ Select **(108) Hecuba**, then **Track → Run analysis**. Five public ZTF cutout
 
 ## Run a campaign
 
-Retrieve **TrES-2 b**, **HAT-P-7 b** and **WASP-18 b**. Click **Discovery → Start local scan** to search all cached stellar series including imports. Refresh to see task states and ranked box scores. Double-click to inspect a run. Record a review and note in Discovery. No results are submitted. A detached worker can continue after the window closes while this Mac is awake. Pause and cancel take effect between tasks. To recover from interruption select the campaign and Resume. See the [CLI guide](docs/CLI.md) for other objectives.
+1. Open **Discovery** and choose Transit, Anomaly, Period, Parallax or Track. Select the local snapshots to use. **Retrieve** adds compatible built-in targets if any are missing. Alternatively, use **Parameters → Use in Discovery** in Research to copy one local dataset and its settings.
+2. Name the campaign and review **Search parameters**. The cutoff is strict and specific to the method. For example, Transit uses box signal-to-noise and Parallax uses the improvement in held RMS over a constant model. Scores are screening statistics. They do not measure discovery probability.
+3. Choose **Start campaign**. **All tasks** shows errors, work in progress and completed runs, including those below the cutoff. A detached worker can continue after the window closes while the Mac is awake. Pause and cancel take effect between tasks. **Resume** continues interrupted work. **Retry errors** creates a separate campaign from failed tasks.
+4. Use **Review queue** to sort and filter results. Select a row for a diagnostic plot. Choose **Inspect in Research** for all evidence. Return to Discovery to save an append-only review, then choose **Next unreviewed**. **Export CSV** saves the visible rows in display order with run IDs, latest decisions and review history. For a complete run use **Export package** in Research. No results are submitted.
+
+![Discovery showing three known transiting systems](docs/Discovery.png)
 
 Use **⌘K** for commands, **⌘J** for a JPL orbit lookup and **⌘⇧S** to save a dock layout. Dock titles can be dragged or detached. The Workspace menu reopens closed panels.
 

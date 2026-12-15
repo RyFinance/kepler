@@ -9,7 +9,7 @@ from scipy.spatial.transform import Rotation
 from . import store as s
 
 
-def orbit(record):
+def orbit(record, jd=None):
     data = record["orbit"]
     el = {
         a["name"]: float(a["value"])
@@ -30,9 +30,15 @@ def orbit(record):
         )
 
     mean = np.deg2rad(el["ma"]) % (2 * np.pi)
+    epoch = float(data["epoch"])
+    if jd is not None:
+        from .cosmos import GM
+
+        mean = (mean + np.sqrt(GM / a**3) * (jd - epoch)) % (2 * np.pi)
     ecc = brentq(lambda u: u - e * np.sin(u) - mean, 0, 2 * np.pi)
     return dict(
-        epoch_jd_tdb=float(data["epoch"]),
+        epoch_jd_tdb=epoch,
+        position_jd_tdb=epoch if jd is None else jd,
         position_au=xyz(ecc)[0],
         path_au=xyz(np.linspace(0, 2 * np.pi, 361)),
         frame="Heliocentric ecliptic J2000 • osculating ellipse, no perturbations",

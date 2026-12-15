@@ -167,6 +167,16 @@ def run(engine, key, params=None, question="", stage="exploratory", run_id=None)
                 if k != "citations" and isinstance(v, (str, int, float))
             },
         )
+        # Keep queue updates light. Full evidence is checksum-verified when opened.
+        if engine == "transit":
+            meta["screening"] = {"flags": r["flags"]}
+        elif engine == "period":
+            meta["screening"] = {"score": r["periods"][0]["power"]}
+        elif engine == "track":
+            meta["screening"] = {
+                "score": len(r["tracks"]),
+                "match": next((t["match"] for t in r["tracks"] if "match" in t), None),
+            }
         return s.save(rid, "run", meta)
     except Exception as exc:
         s.save(s.uid(), "failure", dict(**meta, error=str(exc), finished_at=s.now()))
@@ -183,6 +193,7 @@ def load(rid):
 
 
 def create(config):
+    config = dict(config, tasks=[dict(task) for task in config["tasks"]])
     jobs = config["tasks"]
     if not 1 <= len(jobs) <= 32:
         raise ValueError("Choose 1–32 tasks")
@@ -206,7 +217,7 @@ def create(config):
     return ident
 
 
-def status(j):
+def campaign_record(j):
     with s.db() as c:
         record = c.execute("select state,config from jobs where id=?", (j,)).fetchone()
         if not record:
@@ -214,21 +225,33 @@ def status(j):
         tasks = c.execute(
             "select idx,state,run,error from tasks where job=? order by idx", (j,)
         ).fetchall()
+    return dict(id=j, state=record[0], config=json.loads(record[1]), tasks=tasks)
+
+
+def status(j):
+    campaign = campaign_record(j)
     reviews = s.listing("review")
     candidates = []
-    for idx, state, rid, error in tasks:
+    for idx, state, rid, error in campaign["tasks"]:
         if state != "done":
             continue
         r = s.get(rid, "run")
         summary = r["summary"]
-        score = summary.get("score", 0)
-        if r["engine"] == "track":
-            score = len(load(rid)["result"]["tracks"])
+        screen = r.get("screening", {})
+        score = screen.get("score", summary.get("score", 0))
+        match = screen.get("match", summary.get("match"))
+        flags = screen.get("flags", [])
+        if r["engine"] == "transit" and not screen:
+            flags = load(rid)["result"]["flags"]
+        elif r["engine"] == "track" and not screen:
+            tracks = load(rid)["result"]["tracks"]
+            score = len(tracks)
+            match = next((t["match"] for t in tracks if "match" in t), None)
         elif r["engine"] == "parallax":
             score = summary["constant_held_rms"] - summary["held_rms"]
-        elif r["engine"] == "period":
+        elif r["engine"] == "period" and not screen:
             score = load(rid)["result"]["periods"][0]["power"]
-        if score <= json.loads(record[1]).get("threshold", 0):
+        if score <= campaign["config"].get("threshold", 0):
             continue
         history = [h for h in reviews if h["run"] == rid]
         candidates.append(
@@ -237,41 +260,63 @@ def status(j):
                 name=r["name"],
                 score=score,
                 engine=r["engine"],
-                match=summary.get("match"),
-                flags=load(rid)["result"]["flags"] if r["engine"] == "transit" else [],
+                match=match,
+                flags=flags,
                 reviews=history,
             )
         )
     candidates.sort(key=lambda x: (x["engine"], -x["score"]))
-    return dict(
-        id=j,
-        state=record[0],
-        config=json.loads(record[1]),
-        tasks=tasks,
-        candidates=candidates,
-    )
+    return dict(**campaign, candidates=candidates)
+
+
+def worker_active(j):
+    """Probe the same advisory lock held by the detached worker."""
+    if not j or len(j) != 16 or any(k not in "0123456789abcdef" for k in j):
+        return False
+    try:
+        with open(s.ROOT / (j + ".lock"), "r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
 
 
 def control(j, state):
-    prev = status(j)["state"]
-    if prev in ["cancelled", "complete", "finished with errors"]:
-        raise ValueError("Campaign has ended")
+    if state not in {
+        "paused",
+        "cancelled",
+        "running",
+        "complete",
+        "finished with errors",
+    }:
+        raise ValueError("Unknown campaign state")
     with s.db() as c:
-        c.execute("update jobs set state=? where id=?", (state, j))
+        updated = c.execute(
+            "update jobs set state=? where id=? and state in ('ready','paused','running')",
+            (state, j),
+        )
+        if not updated.rowcount:
+            raise ValueError("Campaign has ended")
 
 
 def worker(j):
-    state = status(j)
+    campaign_record(j)
     with open(s.ROOT / (j + ".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state = campaign_record(j)
         control(j, "running")
         for i, st, rid, _ in state["tasks"]:
             if st in ("done", "error"):
                 continue
-            if status(j)["state"] != "running":
-                return
             with s.db() as c:
-                c.execute("update tasks set state='running' where run=?", (rid,))
+                started = c.execute(
+                    "update tasks set state='running' where run=? and exists(select 1 from jobs where id=? and state='running')",
+                    (rid, j),
+                )
+                if not started.rowcount:
+                    return
             try:
                 try:
                     s.get(rid, "run")
@@ -287,19 +332,21 @@ def worker(j):
                     "update tasks set state=?,error=? where run=?",
                     (outcome, error, rid),
                 )
-        st = status(j)
-        if st["state"] == "running":
-            control(
-                j,
-                "finished with errors"
-                if any(t[1] == "error" for t in st["tasks"])
-                else "complete",
+        with s.db() as c:
+            c.execute(
+                """update jobs set state=case when exists
+                 (select 1 from tasks where job=? and state='error')
+                 then 'finished with errors' else 'complete' end
+                 where id=? and state='running'""",
+                (j, j),
             )
 
 
 def launch(j):
-    if status(j)["state"] not in ("paused", "ready", "running"):
+    if campaign_record(j)["state"] not in ("paused", "ready", "running"):
         raise ValueError("Campaign has ended")
+    if worker_active(j):
+        raise ValueError("Worker still active. Wait for the current task to finish.")
     with open(s.ROOT / (j + ".log"), "ab") as out:
         return subprocess.Popen(
             [sys.executable, "-m", "kepler.cli", "campaign", "run", j],

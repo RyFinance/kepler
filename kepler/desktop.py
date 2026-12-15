@@ -7,7 +7,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtWidgets as W
 from PySide6.QtCore import QProcess, QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QColor
+from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 
 from . import lab
 from . import store as s
@@ -18,7 +18,7 @@ QMainWindow,QWidget {background:#12171e;color:#d6dfe8;font-size:13px}
 QMainWindow::separator {background:#303843;width:1px;height:1px}
 QDockWidget {font-size:12px;color:#adb9c6}
 QDockWidget::title {background:#1a2029;padding:7px;border-bottom:1px solid #2a333d}
-QPushButton,QComboBox,QLineEdit,QSpinBox {background:#1e2731;border:1px solid #37414c;padding:5px 9px}
+QPushButton,QComboBox,QLineEdit,QSpinBox,QDoubleSpinBox {background:#1e2731;border:1px solid #37414c;padding:5px 9px}
 QPushButton:hover,QComboBox:hover{background:#2c3947;border-color:#55687a}
 QPushButton:checked {color:#78d8c6;border-color:#367469;background:#15302f}
 QPushButton:disabled {color:#576370}
@@ -38,6 +38,19 @@ QTabBar::tab:selected{color:#75d5be;border-bottom:1px solid #75d5be}
 QStatusBar {background:#171e26;color:#93acb9}
 QSlider::groove:horizontal{height:3px;background:#364451}
 QSlider::handle:horizontal{background:#71d4ba;width:9px;margin:-5px 0}
+QPushButton#nav {border:0;background:transparent;color:#b9c9d9;padding:9px 17px;font-weight:600}
+QPushButton#nav:hover {background:#212e3b}
+QPushButton#nav:checked {color:#89efcf;background:#193430;border-bottom:2px solid #78d8bd}
+QLabel#title {font-size:21px;font-weight:600;color:#eff5fc}
+QLabel#muted {color:#a8bbca}
+QFrame#sheet {background:#161e28;border:1px solid #303d4b;border-radius:6px}
+QFrame#sheet QLabel {background:transparent}
+QHeaderView::section {background:#1c2734;color:#acbfce;border:none;padding:8px;text-align:left}
+QTableWidget {background:#0f161f;alternate-background-color:#141e29;border:0;selection-background-color:#22423f;selection-color:#c4fff1}
+QProgressBar {border:none;background:#283744;height:5px}
+QProgressBar::chunk {background:#74d5bc}
+QPushButton#primary:disabled {color:#718698;background:#283440;border-color:#283440}
+QPushButton:focus,QLineEdit:focus,QComboBox:focus {border-color:#7bc8eb}
 QToolBar {border:0;border-bottom:1px solid #313b47;spacing:6px;padding:5px;background:#141a21}
 """
 
@@ -117,48 +130,125 @@ def clear(layout):
             w.deleteLater()
 
 
+PARAMETERS = {
+    "Parallax": [
+        ("convex", False, "Convex refinement"),
+        ("boot", 8, "Group resamples"),
+        ("starts", 12, "Pole starts"),
+        ("lambert", 0.1, "Lambert fraction"),
+        ("reg", 0.08, "Regularization"),
+        ("seed", 42, "Seed"),
+        ("low", 2.0, "Min period (h)"),
+        ("high", 24.0, "Max period (h)"),
+    ],
+    "Transit": [
+        ("window", 1.2, "Median window (d)"),
+        ("low", 0.5, "Min period (d)"),
+        ("high", 12.0, "Max period (d)"),
+    ],
+    "Anomaly": [("window", 1.2, "Median window (d)")],
+    "Track": [
+        ("sigma", 6.0, "Threshold (σ)"),
+        ("tolerance", 1.5, "Match radius (″)"),
+    ],
+    "Period": [("low", 2.0, "Min period (h)"), ("high", 24.0, "Max period (h)")],
+}
+DESCRIPTIONS = {
+    "Transit": "Find repeating dips with a box model. Period bounds and the baseline filter are in days. A window of 0 uses a constant baseline.",
+    "Anomaly": "Group consecutive excursions beyond five robust standard deviations. A zero window keeps long-term variability.",
+    "Track": "Link detections across dated FITS frames. The threshold selects peaks. Match radius controls positional agreement.",
+    "Period": "Screen frequencies and harmonic assignments before fitting a shape. Daily aliases can mimic a spin period.",
+    "Parallax": "Fit brightness as the object spins. More pole starts explore more orientations. Resamples measure local sensitivity. Convex refinement adds shape freedom.",
+}
+
+
+def hint(text):
+    w = label(text, "muted")
+    w.setWordWrap(True)
+    w.setMinimumWidth(150)
+    return w
+
+
+def methods(role):
+    return {
+        "damit": ["Parallax", "Period"],
+        "image": ["Track"],
+        "lc": ["Transit", "Anomaly"],
+        "csv": ["Transit", "Anomaly"],
+    }[role]
+
+
 class Workstation(W.QMainWindow):
-    def __init__(self):
+    def __init__(self, page=None, settings=None):
         super().__init__()
         self.resize(1440, 940)
         self.setWindowTitle("Kepler   /   Research workstation")
-        self.settings = QSettings("KeplerResearch", "Desktop")
-        self.setDockOptions(
+        self.settings = settings or QSettings("KeplerResearch", "Desktop")
+        self.research = W.QMainWindow()
+        self.pages = W.QStackedWidget()
+        self.setCentralWidget(self.pages)
+        self.pages.addWidget(self.research)
+        self.sections = {"Research": self.research}
+        self.nav = {}
+        self.top = self.addToolBar("Kepler")
+        self.top.setMovable(False)
+        self.top.setObjectName("Kepler")
+        self.top.addWidget(label("KEPLER", "brand"))
+        for name, shortcut in [
+            ("Research", "⌘1"),
+            ("3D Atlas", "⌘2"),
+            ("Discovery", "⌘3"),
+            ("Guide", "⌘/"),
+        ]:
+            b = btn(name, lambda key=name: self.navigate(key))
+            b.setObjectName("nav")
+            b.setCheckable(True)
+            b.setToolTip(f"{name}   {shortcut}")
+            self.nav[name] = b
+            self.top.addWidget(b)
+        spacer = W.QWidget()
+        spacer.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Preferred)
+        self.top.addWidget(spacer)
+        self.activity = label("", "value")
+        self.top.addWidget(self.activity)
+        self.top.addWidget(btn("Commands   ⌘K", self.palette))
+        self.top.addWidget(btn("Settings", self.preferences))
+        self.research.setDockOptions(
             W.QMainWindow.AllowNestedDocks
             | W.QMainWindow.AllowTabbedDocks
             | W.QMainWindow.AnimatedDocks
         )
         self.doc = None
         self.proc = None
-        self.commands = {}
+        self.actions = {}
         self.docks = []
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.advance)
         self.menu = self.menuBar().addMenu("Workspace")
         self.target = label("Select a target")
         self.target.setStyleSheet("font-size:15px;font-weight:600")
-        self.engine = combo(["Parallax", "Transit", "Track", "Anomaly"])
+        self.target.setMaximumWidth(245)
+        self.engine = combo([])
+        self.engine.setSizeAdjustPolicy(W.QComboBox.AdjustToContents)
         self.engine.currentIndexChanged.connect(self.parameters)
-        self.engine.activated.connect(lambda _: self.tabs.setCurrentIndex(1))
+        self.engine.activated.connect(lambda _: self.show_parameters())
         self.runbtn = btn("▶   Run analysis", self.run, True)
         self.stop = btn("Stop", self.abort)
         self.stop.hide()
-        bar = self.addToolBar("Research")
+        bar = self.research.addToolBar("Research")
         bar.setObjectName("Research")
         bar.setMovable(False)
         space = W.QWidget()
         space.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Preferred)
         for w in [
-            label("◉", "brand"),
-            label("KEPLER", "brand"),
-            self.engine,
             self.target,
+            label("METHOD", "heading"),
+            self.engine,
+            btn("Parameters", lambda: self.show_parameters()),
             space,
-            btn("Solar System", self.universe),
-            btn("Discovery", self.discovery),
+            btn("JPL orbit", self.orbit),
             btn("Import", self.import_data),
             btn("Export package", self.export),
-            btn("⌘ K", self.palette),
             self.stop,
             self.runbtn,
         ]:
@@ -178,7 +268,7 @@ class Workstation(W.QMainWindow):
         left = panel(
             self.find,
             self.targets,
-            row(btn("Retrieve", self.download), btn("Atlas", self.atlas)),
+            row(btn("Retrieve", self.download), btn("Sources", self.atlas)),
             label("EXPERIMENT HISTORY", "heading"),
             self.history,
             label("EXECUTION LOG", "heading"),
@@ -192,7 +282,7 @@ class Workstation(W.QMainWindow):
         self.notes.setReadOnly(True)
         tabs = W.QTabWidget()
         tabs.addTab(scroll(self.properties), "Inspector")
-        tabs.addTab(scroll(self.settingsbox), "Settings")
+        tabs.addTab(scroll(self.settingsbox), "Parameters")
         tabs.addTab(self.notes, "Evidence")
         tabs.setMinimumWidth(272)
         self.tabs = tabs
@@ -215,7 +305,7 @@ class Workstation(W.QMainWindow):
         self.clock = label("", "value")
         self.play = btn("▶", self.toggle)
         self.scrub = row(self.play, self.slider, self.clock)
-        self.setCentralWidget(
+        self.research.setCentralWidget(
             panel(
                 row(self.visual, None, self.controls),
                 self.stack,
@@ -245,15 +335,25 @@ class Workstation(W.QMainWindow):
             (Qt.BottomLeftCorner, Qt.LeftDockWidgetArea),
             (Qt.BottomRightCorner, Qt.RightDockWidgetArea),
         ]:
-            self.setCorner(corner, area)
-        self.resizeDocks(self.docks[:2], [220, 292], Qt.Horizontal)
-        self.resizeDocks([self.bottom], [338], Qt.Vertical)
+            self.research.setCorner(corner, area)
+        self.research.resizeDocks(self.docks[:2], [220, 292], Qt.Horizontal)
+        self.research.resizeDocks([self.bottom], [338], Qt.Vertical)
+        self.action("Research", "Ctrl+1", lambda: self.navigate("Research"))
+        self.action("3D Atlas", "Ctrl+2", self.universe)
+        self.action("Discovery", "Ctrl+3", self.discovery)
+        self.action("Settings", "Ctrl+,", self.preferences)
+        self.action("Reset research layout", "", self.reset_layout)
         self.action("Solar System and Milky Way", "Ctrl+U", self.universe)
         self.action("Command search", "Ctrl+K", self.palette)
-        self.action("Run analysis", "Ctrl+Return", self.run)
-        self.action("Play / pause", "Space", self.toggle)
-        self.action("Observer perspective", "Ctrl+0", self.view.reset)
-        self.action("Export evidence", "Ctrl+E", self.export)
+        self.action("Run analysis", "Ctrl+Return", self.run, local=True)
+        QShortcut(
+            QKeySequence("Space"),
+            self.research,
+            activated=self.toggle,
+            context=Qt.WidgetWithChildrenShortcut,
+        )
+        self.action("Observer perspective", "Ctrl+0", self.view.reset, local=True)
+        self.action("Export evidence", "Ctrl+E", self.export, local=True)
         self.action("Import observations", "Ctrl+O", self.import_data)
         self.action("Campaigns", "Ctrl+D", self.discovery)
         self.action("Save layout", "Ctrl+Shift+S", lambda: self.layout_store(True))
@@ -262,27 +362,131 @@ class Workstation(W.QMainWindow):
         self.action("Research tutorials", "Ctrl+/", self.guide)
         self.action("Add DAMIT ID", "", self.add_damit)
         self.action("Atlas • JPL orbit", "Ctrl+J", self.orbit)
-        self.catalogue()
+        self.default_layout = self.research.saveState()
+        self.catalogue(self.settings.value("lastTarget", "eunomia"))
         self.refresh()
         if self.settings.contains("layout"):
-            self.restoreState(self.settings.value("layout"))
+            self.research.restoreState(self.settings.value("layout"))
         self.log("Local store ready")
+        self.apply_preferences()
+        startup = self.settings.value("startup", "Last workspace")
+        if startup == "Last workspace":
+            startup = self.settings.value(
+                "lastPage", "Research" if self.history.count() else "Guide"
+            )
+        self.navigate(page or startup)
+        self.monitor = QTimer(self)
+        self.monitor.timeout.connect(self.monitor_jobs)
+        self.monitor.start(2000)
+        self.monitor_jobs()
+        bounds = self.screen().availableGeometry()
+        self.resize(min(1440, bounds.width() - 28), min(940, bounds.height() - 58))
+
+    def monitor_jobs(self):
+        with s.db() as db:
+            running = sum(
+                lab.worker_active(j)
+                for (j,) in db.execute("select id from jobs where state='running'")
+            )
+        self.activity.setText(
+            ("Working…" if self.proc else f"{running} active" if running else "")
+        )
+        if getattr(self, "last_running", 0) and not running:
+            self.refresh()
+            self.log("Discovery updated. Open Discovery to review the results.")
+        self.last_running = running
+
+    def show_parameters(self):
+        self.docks[1].show()
+        self.docks[1].raise_()
+        self.tabs.setCurrentIndex(1)
+
+    def reset_layout(self):
+        self.research.restoreState(self.default_layout)
+        for d in self.docks:
+            d.setFloating(False)
+            d.show()
+        self.navigate("Research")
+
+    def navigate(self, name):
+        from .discovery import Discovery
+        from .universe import Universe
+        from .workspace import Guide
+
+        if name not in self.nav:
+            name = "Research"
+        if name not in self.sections:
+            if name == "3D Atlas":
+                page = self.scale_explorer = Universe(self)
+            elif name == "Discovery":
+                page = self.discover = Discovery(self)
+            else:
+                page = Guide(self)
+            self.sections[name] = page
+            self.pages.addWidget(page)
+        if name != "Research" and self.timer.isActive():
+            self.timer.stop()
+            self.play.setText("▶")
+        for key, b in self.nav.items():
+            b.setChecked(key == name)
+        self.pages.setCurrentWidget(self.sections[name])
+        if name == "3D Atlas":
+            self.scale_explorer.space.setFocus()
+        elif name == "Discovery":
+            self.discover.enter()
+        elif name == "Research":
+            self.stack.setFocus()
+            self.refresh()
+        elif name == "Guide":
+            self.sections[name].refresh()
+        self.msg.setVisible(name == "Research")
+        self.setWindowTitle("Kepler  /  " + name)
+        self.statusBar().clearMessage()
+
+    def preferences(self):
+        from .workspace import Preferences
+
+        Preferences(self).exec()
+
+    def apply_preferences(self):
+        compact = self.settings.value("compact", False, type=bool)
+        self.setStyleSheet(
+            "QWidget{font-size:12px} QPushButton,QComboBox{padding:3px 6px}"
+            if compact
+            else ""
+        )
+        if "3D Atlas" in self.sections:
+            self.scale_explorer.apply_preferences()
+        if "Discovery" in self.sections:
+            self.discover.apply_preferences()
+
+    def choose(self, key, method):
+        self.navigate("Research")
+        self.find.clear()
+        self.catalogue(key)
+        self.engine.setCurrentText(method)
+        self.show_parameters()
+        self.log(f"{method} selected. Check the parameters, then choose Run analysis.")
 
     def dock(self, title, w, side):
         d = W.QDockWidget(title, self)
         d.setObjectName(title)
         d.setWidget(w)
-        self.addDockWidget(side, d)
+        self.research.addDockWidget(side, d)
         self.menu.addAction(d.toggleViewAction())
         self.docks.append(d)
         return d
 
-    def action(self, name, shortcut, fn):
+    def action(self, name, shortcut, fn, local=False):
         a = QAction(name, self)
         a.setShortcut(shortcut)
         a.triggered.connect(lambda _: fn())
         self.menu.addAction(a)
-        self.commands[name] = fn
+        if local:
+            self.pages.currentChanged.connect(
+                lambda _: a.setEnabled(self.pages.currentWidget() == self.research)
+            )
+        self.actions[name] = a
 
     def layout_store(self, save):
         names = self.settings.value("names", []) or []
@@ -290,23 +494,20 @@ class Workstation(W.QMainWindow):
         if ok and name:
             if save:
                 self.settings.setValue("names", list(set(names + [name])))
-                self.settings.setValue("saved/" + name, self.saveState())
+                self.settings.setValue("saved/" + name, self.research.saveState())
             else:
-                self.restoreState(self.settings.value("saved/" + name))
+                self.research.restoreState(self.settings.value("saved/" + name))
 
     def density(self):
-        self.setStyleSheet(
-            "QWidget{font-size:11px} QPushButton,QComboBox{padding:3px}"
-            if not self.styleSheet()
-            else ""
+        self.settings.setValue(
+            "compact", not self.settings.value("compact", False, type=bool)
         )
+        self.apply_preferences()
 
     def palette(self):
-        name, ok = W.QInputDialog.getItem(
-            self, "Commands", "Search", list(self.commands), 0, True
-        )
-        if ok and name in self.commands:
-            self.commands[name]()
+        from .workspace import Commands
+
+        Commands(self).exec()
 
     def log(self, txt):
         self.console.appendPlainText(txt)
@@ -333,6 +534,7 @@ class Workstation(W.QMainWindow):
             else:
                 a.setForeground(QColor("#8393a2"))
         self.targets.blockSignals(False)
+        self.filter(self.find.text())
         self.targets.setCurrentRow(
             next(
                 (
@@ -377,9 +579,9 @@ class Workstation(W.QMainWindow):
                 else "damit"
             )
         )
-        self.engine.setCurrentText(
-            {"image": "Track", "damit": "Parallax"}.get(role, "Transit")
-        )
+        self.set_methods(role)
+        self.tabs.setCurrentIndex(0)
+        self.target.setToolTip(self.target.text())
         self.parameters()
         for g in [self.mainplot, self.lower]:
             g.clear()
@@ -390,7 +592,19 @@ class Workstation(W.QMainWindow):
         clear(self.properties.layout())
         clear(self.controls.layout())
         self.visual.setText("RESEARCH GUIDE")
-        self.info.setText(self.guide_text())
+        self.info.setText(
+            self.target.text()
+            + "   /   "
+            + self.engine.currentText()
+            + "\n\n"
+            + DESCRIPTIONS[self.engine.currentText()]
+            + "\n\nCheck Parameters, then choose Run analysis. "
+            + (
+                "Kepler will use your local observations."
+                if self.ds
+                else "Kepler will first retrieve the observations from the public archive."
+            )
+        )
         self.fields(
             [
                 (
@@ -408,18 +622,21 @@ class Workstation(W.QMainWindow):
         self.properties.layout().addStretch()
         self.msg.setText("LOCAL  /  " + ("Cached" if self.ds else "Acquisition needed"))
         prior = [
-            m
-            for m in s.listing("run")
-            if self.ds and m["dataset"] == self.ds["id"] and m["engine"] != "period"
+            m for m in s.listing("run") if self.ds and m["dataset"] == self.ds["id"]
         ]
         if prior:
             self.open_run(prior[0]["id"])
 
-    def guide_text(self):
-        return "First observation   /   Known-object recovery\n\nChoose (15) Eunomia and run Parallax. Kepler retrieves the DAMIT light curves and fits a rotating ellipsoid. Enable convex refinement in Settings for an experimental second fit.\n\nSelect a measured point to change the viewing geometry. Drag the surface to orbit, scroll to zoom and press Space to follow the measurements.\n\nChoose TrES-2 b for a transit search or (108) Hecuba to blink five ZTF frames. Use Export package to save the numerical evidence."
+    def set_methods(self, role, selected=None):
+        self.engine.blockSignals(True)
+        self.engine.clear()
+        self.engine.addItems(methods(role))
+        if selected:
+            self.engine.setCurrentText(selected)
+        self.engine.blockSignals(False)
 
     def guide(self):
-        W.QMessageBox.information(self, "Getting started", self.guide_text())
+        self.navigate("Guide")
 
     def parameters(self):
         layout = self.settingsbox.layout()
@@ -427,28 +644,17 @@ class Workstation(W.QMainWindow):
         self.knobs = {}
         eng = self.engine.currentText()
         layout.addWidget(label(eng.upper() + "  /  NEXT RUN", "heading"))
-        for k, v, title in {
-            "Parallax": [
-                ("convex", False, "Convex refinement"),
-                ("boot", 8, "Group resamples"),
-                ("starts", 12, "Pole starts"),
-                ("lambert", 0.1, "Lambert fraction"),
-                ("reg", 0.08, "Regularization"),
-                ("seed", 42, "Seed"),
-                ("low", 2.0, "Min period (h)"),
-                ("high", 24.0, "Max period (h)"),
-            ],
-            "Transit": [
-                ("window", 1.2, "Median window (d)"),
-                ("low", 0.5, "Min period (d)"),
-                ("high", 12.0, "Max period (d)"),
-            ],
-            "Anomaly": [("window", 1.2, "Median window (d)")],
-            "Track": [
-                ("sigma", 6.0, "Threshold (σ)"),
-                ("tolerance", 1.5, "Match radius (″)"),
-            ],
-        }[eng]:
+        layout.addWidget(hint(DESCRIPTIONS[eng]))
+        if not self.doc and hasattr(self, "info"):
+            self.info.setText(
+                self.target.text()
+                + "   /   "
+                + eng
+                + "\n\n"
+                + DESCRIPTIONS[eng]
+                + "\n\nReview Parameters, then choose Run analysis."
+            )
+        for k, v, title in PARAMETERS[eng]:
             if isinstance(v, bool):
                 w = W.QCheckBox(title)
                 layout.addWidget(w)
@@ -457,10 +663,50 @@ class Workstation(W.QMainWindow):
                 w.setMaximumWidth(76)
                 layout.addWidget(row(label(title), None, w))
             self.knobs[k] = w, type(v)
+        self.mask = None
+        if eng == "Transit" and self.doc and self.doc["engine"] == "transit":
+            result = self.doc["result"]
+            previous = self.doc["params"].get("mask")
+            self.mask = previous or [
+                result["period_d"],
+                result["epoch_bjd_tdb"],
+                result["duration_h"] / 24,
+            ]
+            self.use_mask = W.QCheckBox("Exclude these dips")
+            self.use_mask.setChecked(bool(previous))
+            layout.addWidget(self.use_mask)
+            layout.addWidget(
+                hint(
+                    f"Remove a window around each dip at {self.mask[0]:.6f} d from the box search. Detrending still uses all accepted samples."
+                )
+            )
         self.question = W.QLineEdit()
         self.question.setPlaceholderText("Research question")
         layout.addWidget(self.question)
+        layout.addWidget(btn("Use in Discovery…", self.to_campaign))
         layout.addStretch()
+
+    def to_campaign(self):
+        method = self.engine.currentText()
+        if not self.ds:
+            self.log("Retrieve this target before creating a local campaign.")
+            return
+        if self.mask and self.use_mask.isChecked():
+            self.log(
+                "A dip mask belongs to one star. Clear it before building a campaign."
+            )
+            return
+        self.discovery()
+        self.discover.use_target(self.ds, method, self.knobs, self.question.text())
+
+    def outside_dips(self):
+        if self.engine.currentText() != "Transit":
+            self.engine.setCurrentText("Transit")
+        self.use_mask.setChecked(True)
+        self.show_parameters()
+        self.log(
+            "Check the exclusion period and choose Run analysis to search outside these dips."
+        )
 
     def fields(self, entries):
         layout = self.properties.layout()
@@ -478,12 +724,14 @@ class Workstation(W.QMainWindow):
         self.log("Running  /  " + " ".join(args[:3]))
         proc = QProcess(self)
         self.proc = proc
+        self.activity.setText("Working…")
         self.stop.show()
         self.runbtn.setEnabled(False)
         self.msg.setText("COMPUTING  /  " + args[0])
 
         def finish(code, _):
             self.proc = None
+            self.activity.clear()
             self.stop.hide()
             self.runbtn.setEnabled(True)
             self.msg.setText("LOCAL")
@@ -511,8 +759,12 @@ class Workstation(W.QMainWindow):
                 k: (w.isChecked() if typ is bool else typ(w.text()))
                 for k, (w, typ) in self.knobs.items()
             }
-        except ValueError:
-            return self.log("Check numerical settings")
+            if not all(np.isfinite(float(x)) for x in params.values()):
+                raise ValueError
+            if self.mask and self.use_mask.isChecked():
+                params["mask"] = self.mask
+        except (ValueError, OverflowError):
+            return self.log("Check numerical parameters")
         eng = self.engine.currentText().lower()
 
         def done(m):
@@ -522,8 +774,9 @@ class Workstation(W.QMainWindow):
 
         self.call(
             [
-                eng,
+                "parallax" if eng == "period" else eng,
                 dict(
+                    period="period",
                     parallax="reconstruct",
                     transit="search",
                     track="detect",
@@ -556,25 +809,34 @@ class Workstation(W.QMainWindow):
             )
 
     def import_data(self):
-        role, ok = W.QInputDialog.getItem(
-            self, "Import", "Format", ["damit", "lc", "csv", "image"], 0, False
+        options = {
+            "DAMIT  ·  asteroid light curves": "damit",
+            "FITS  ·  stellar PDCSAP light curve": "lc",
+            "CSV  ·  bjd_tdb, flux, error, quality": "csv",
+            "FITS  ·  image sequence with WCS": "image",
+        }
+        fmt, ok = W.QInputDialog.getItem(
+            self, "Import observations", "Format", list(options), 0, False
         )
+        role = options.get(fmt)
         if not ok:
             return
         paths, _ = W.QFileDialog.getOpenFileNames(self, "Choose observation files")
         if paths:
-            self.call(
-                ["data", "import", role, *paths], lambda d: self.catalogue(d["key"])
-            )
+
+            def imported(d):
+                self.navigate("Research")
+                self.find.clear()
+                self.catalogue(d["key"])
+                self.show_parameters()
+
+            self.call(["data", "import", role, *paths], imported)
 
     def universe(self):
-        from .universe import Universe
+        self.navigate("3D Atlas")
 
-        if not hasattr(self, "scale_explorer"):
-            self.scale_explorer = Universe()
-        self.scale_explorer.showNormal()
-        self.scale_explorer.raise_()
-        self.scale_explorer.activateWindow()
+    def discovery(self):
+        self.navigate("Discovery")
 
     def orbit(self):
         key, ok = W.QInputDialog.getText(
@@ -587,37 +849,40 @@ class Workstation(W.QMainWindow):
             return
 
         def show(data):
-            obj = data["catalogue"]["object"]
-            dialog = W.QDialog(self)
-            dialog.setWindowTitle("Atlas   /   " + obj["fullname"])
-            dialog.resize(880, 675)
-            geo = data["geometry"]
-            pos = geo["position_au"]
-            pts = np.array(geo["path_au"])
-            g = plot()
-            self.draw(g, pts[:, 0], pts[:, 1], "Ecliptic X (au)", "Y (au)", BLUE)
-            g.setAspectLocked()
-            g.plot([0], [0], pen=None, symbol="o", symbolBrush=GOLD, symbolSize=10)
-            g.plot(
-                pos[:1], pos[1:2], pen=None, symbol="o", symbolBrush=MINT, symbolSize=10
-            )
-            details = W.QPlainTextEdit()
-            details.setReadOnly(True)
-            details.setPlainText(json.dumps(data["catalogue"], indent=2))
-            details.setMaximumWidth(325)
-            W.QVBoxLayout(dialog).addWidget(
-                panel(
-                    label(geo["frame"]),
-                    label(
-                        f"JD {geo['epoch_jd_tdb']:.4f} TDB     •     {obj['orbit_class']['name']}     •     gold Sun / mint object",
-                        "value",
-                    ),
-                    row(g, details),
-                )
-            )
-            dialog.exec()
+            self.universe()
+            self.scale_explorer.overlay(data)
+            self.log("JPL orbit added. Use Orbit details to inspect the elements.")
 
         self.call(["atlas", "lookup", key], show)
+
+    def orbit_details(self, data):
+        obj = data["catalogue"]["object"]
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle("Atlas   /   " + obj["fullname"])
+        dialog.resize(880, 675)
+        geo = data["geometry"]
+        pos = geo["position_au"]
+        pts = np.array(geo["path_au"])
+        g = plot()
+        self.draw(g, pts[:, 0], pts[:, 1], "Ecliptic X (au)", "Y (au)", BLUE)
+        g.setAspectLocked()
+        g.plot([0], [0], pen=None, symbol="o", symbolBrush=GOLD, symbolSize=10)
+        g.plot(pos[:1], pos[1:2], pen=None, symbol="o", symbolBrush=MINT, symbolSize=10)
+        details = W.QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setPlainText(json.dumps(data["catalogue"], indent=2))
+        details.setMaximumWidth(325)
+        W.QVBoxLayout(dialog).addWidget(
+            panel(
+                label(geo["frame"]),
+                label(
+                    f"JD {geo['epoch_jd_tdb']:.4f} TDB     •     {obj['orbit_class']['name']}     •     gold Sun / mint object",
+                    "value",
+                ),
+                row(g, details),
+            )
+        )
+        dialog.exec()
 
     def atlas(self):
         if not self.ds:
@@ -655,8 +920,11 @@ class Workstation(W.QMainWindow):
     def export(self):
         if not self.doc:
             return self.log("Select a completed experiment")
-        folder = W.QFileDialog.getExistingDirectory(self, "Save evidence package in")
+        folder = W.QFileDialog.getExistingDirectory(
+            self, "Save evidence package in", self.settings.value("exportDir", "")
+        )
         if folder:
+            self.settings.setValue("exportDir", folder)
             self.call(
                 ["report", "export", self.doc["id"], "--out", folder],
                 lambda r: self.log("Saved " + r["folder"]),
@@ -668,8 +936,7 @@ class Workstation(W.QMainWindow):
         except Exception as e:
             return self.log(str(e))
         eng = doc["engine"]
-        if eng == "period":
-            return self.log("Screening table available via CLI")
+
         self.lower.setXLink(None)
         self.lower.enableAutoRange()
         self.timer.stop()
@@ -685,8 +952,10 @@ class Workstation(W.QMainWindow):
                 self.targets.setCurrentRow(i)
         self.targets.blockSignals(False)
         self.target.setText(doc["name"])
-        self.engine.setCurrentText(eng.title())
+        self.set_methods(self.ds["files"][0]["role"], eng.title())
+        self.target.setToolTip(doc["name"])
         self.parameters()
+        self.question.setText(doc.get("question", ""))
         for key, val in doc["params"].items():
             if key in self.knobs:
                 w, typ = self.knobs[key]
@@ -696,7 +965,7 @@ class Workstation(W.QMainWindow):
                     w.setText(str(val))
         self.tabs.setCurrentIndex(0)
         self.msg.setText("LOCAL   /   " + rid + "   ·   " + f"{doc['seconds']:.1f} s")
-        self.t = {k: np.asarray(v) for k, v in r["table"].items()}
+        self.t = {k: np.asarray(v) for k, v in r.get("table", {}).items()}
         clear(self.properties.layout())
         clear(self.controls.layout())
         self.notes.setPlainText(
@@ -793,6 +1062,41 @@ class Workstation(W.QMainWindow):
             idx = np.argmax(np.bincount(self.t["group"] * self.t["held"])[1:])
             self.curves.setCurrentIndex(int(idx))
             self.curve()
+        elif eng == "period":
+            periods = r["periods"]
+            x = [p["hours"] for p in periods]
+            best = periods[0]
+            self.visual.setText("ROTATION SCREEN   /   LOMB–SCARGLE PEAKS")
+            self.chartTitle.setText("HARMONIC ASSIGNMENTS")
+            self.key.setText("Lower scatter favours a tighter fold")
+            for g, k, title, color in [
+                (self.centralplot, "power", "Power", MINT),
+                (self.mainplot, "fourier_rms", "Fourier RMS", BLUE),
+                (self.lower, "pdm", "PDM", GOLD),
+            ]:
+                self.draw(
+                    g,
+                    x,
+                    [p[k] for p in periods],
+                    "Trial period (h)",
+                    title,
+                    color,
+                    True,
+                )
+            self.fields(
+                [
+                    ("STRONGEST ASSIGNMENT", None),
+                    ("Period", f"{best['hours']:.6f} h"),
+                    ("Harmonic", best["harmonic"]),
+                    ("Phase coverage", f"{best['coverage']:.0%}"),
+                    ("Samples", r["points"]),
+                    ("Assignments", len(periods)),
+                ]
+            )
+            self.properties.layout().addWidget(hint(r["limitations"]))
+            self.properties.layout().addWidget(
+                btn("Set up shape fit", lambda: self.choose(self.k, "Parallax"))
+            )
         elif eng == "track":
             self.visual.setText("ATLAS   /   REGISTERED FIELD")
             self.fields(
@@ -865,6 +1169,20 @@ class Workstation(W.QMainWindow):
                         ("Catalogue", r.get("match", "Unchecked")),
                     ]
                 )
+                if doc["params"].get("mask"):
+                    self.fields(
+                        [
+                            ("Masked dips", f"{doc['params']['mask'][0]:.6f} d"),
+                            (
+                                "Masked samples",
+                                str(np.count_nonzero(self.t["used"] == 0)),
+                            ),
+                        ]
+                    )
+                else:
+                    self.controls.layout().addWidget(
+                        btn("Search outside dips…", self.outside_dips)
+                    )
                 for flag in r["flags"]:
                     a = label(flag)
                     a.setWordWrap(True)
@@ -872,8 +1190,8 @@ class Workstation(W.QMainWindow):
                     self.properties.layout().addWidget(a)
                 self.draw(
                     self.centralplot,
-                    self.t["phase"],
-                    self.t["observed"],
+                    self.t["phase"][self.t["used"] == 1],
+                    self.t["observed"][self.t["used"] == 1],
                     "Orbital phase (cycles)",
                     "Rel. flux",
                     BLUE,
@@ -1015,115 +1333,19 @@ class Workstation(W.QMainWindow):
     def advance(self):
         self.slider.setValue((self.slider.value() + 1) % (self.slider.maximum() + 1))
 
-    def discovery(self):
-        d = W.QDialog(self)
-        d.setWindowTitle("Discovery   /   Local campaigns")
-        d.resize(655, 560)
-        jobs = W.QComboBox()
-        jobs.setMinimumWidth(250)
-        lst = W.QListWidget()
-        detail = W.QPlainTextEdit()
-        detail.setReadOnly(True)
-        states = combo(lab.REVIEWS)
-        note = W.QLineEdit()
-        note.setPlaceholderText("Review notes")
-
-        def update():
-            jobs.clear()
-            with s.db() as c:
-                for j, st in c.execute("select id,state from jobs order by rowid desc"):
-                    jobs.addItem(j + "   /   " + st, j)
-            show()
-
-        def show():
-            lst.clear()
-            j = jobs.currentData()
-            if not j:
-                return
-            state = lab.status(j)
-            detail.setPlainText(json.dumps(state["tasks"], indent=2))
-            for a in state["candidates"]:
-                last = (a["reviews"] or [{"status": "Unreviewed"}])[0]
-                item(
-                    lst,
-                    f"{a['name']}     {a['engine']}     {a['score']:.2f}     {last['status']}"
-                    + ("\n" + " • ".join(a["flags"]) if a["flags"] else ""),
-                    a["run"],
-                )
-
-        def create():
-            cached = {a["key"]: a for a in reversed(s.listing("dataset"))}
-            tasks = [
-                dict(engine="transit", key=k)
-                for k, v in cached.items()
-                if v["files"][0]["role"] in ["csv", "lc"]
-            ]
-            if not tasks:
-                return W.QMessageBox.information(
-                    d, "No stellar data", "Retrieve a stellar light curve first."
-                )
-            if len(tasks) > 32:
-                return W.QMessageBox.information(
-                    d,
-                    "Campaign too large",
-                    "Select up to 32 inputs in a CLI configuration.",
-                )
-            j = lab.create(dict(tasks=tasks, threshold=7))
-            lab.launch(j)
-            update()
-
-        def save():
-            if lst.currentItem():
-                lab.review(
-                    lst.currentItem().data(Qt.UserRole),
-                    states.currentText(),
-                    note.text(),
-                )
-                show()
-
-        def control(st):
-            try:
-                if jobs.currentData():
-                    if st == "resume":
-                        lab.launch(jobs.currentData())
-                    else:
-                        lab.control(jobs.currentData(), st)
-                    update()
-            except ValueError as e:
-                detail.setPlainText(str(e))
-
-        def inspect():
-            if lst.currentItem():
-                self.open_run(lst.currentItem().data(Qt.UserRole))
-                d.accept()
-
-        jobs.currentIndexChanged.connect(show)
-        lst.itemDoubleClicked.connect(lambda _: inspect())
-        content = panel(
-            label(
-                "TRANSIT CAMPAIGN   /   ALL CACHED STELLAR SERIES   /   BOX S/N > 7",
-                "heading",
-            ),
-            row(btn("Start local scan", create, True), jobs, btn("Refresh", update)),
-            row(
-                btn("Pause after task", lambda: control("paused")),
-                btn("Resume", lambda: control("resume")),
-                btn("Cancel after task", lambda: control("cancelled")),
-            ),
-            detail,
-            label("RANKED EVIDENCE   /   DOUBLE-CLICK TO INSPECT", "heading"),
-            lst,
-            row(states, note, btn("Record review", save)),
-        )
-        W.QVBoxLayout(d).addWidget(content)
-        update()
-        d.exec()
-
     def closeEvent(self, e):
         if self.proc:
             self.abort()
             self.proc.waitForFinished(1500) if self.proc else None
-        self.settings.setValue("layout", self.saveState())
+        self.settings.setValue(
+            "lastPage",
+            next(
+                k for k, v in self.sections.items() if v == self.pages.currentWidget()
+            ),
+        )
+        self.settings.setValue("lastTarget", self.k)
+        self.settings.setValue("layout", self.research.saveState())
+        self.settings.sync()
         super().closeEvent(e)
 
 
@@ -1136,8 +1358,8 @@ def app():
     return a
 
 
-def start():
+def start(page=None):
     a = app()
-    w = Workstation()
+    w = Workstation(page)
     w.show()
     return a.exec()

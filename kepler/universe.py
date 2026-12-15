@@ -16,7 +16,7 @@ from PySide6.QtGui import (
 
 from . import cosmos as c
 from . import scene
-from .desktop import app, btn, combo, label, panel, row
+from .desktop import btn, combo, label, panel, row
 from .view import BLUE, MINT, line, text
 
 PRESETS = [
@@ -62,6 +62,7 @@ class Space(W.QWidget):
         self.start = None
         self.selected_index = None
         self.hits = []
+        self.small_body = None
         self.star_data = c.stars()
         self.set_time(Time.now().tdb.jd)
         self.tick = QTimer(self)
@@ -74,6 +75,11 @@ class Space(W.QWidget):
         self.jd = float(np.clip(jd, 2415021.0, 2488069.0))
         if self.jd != jd:
             self.playing = False
+        if self.small_body:
+            from .atlas import orbit
+
+            geo = orbit(self.small_body["catalogue"], self.jd)
+            self.body_pos = c.ECL.T @ geo["position_au"]
         self.pos, vel = c.positions(self.jd)
         self.orbits = c.conics(self.pos[1:], vel[1:])
         self.update()
@@ -286,6 +292,14 @@ class Space(W.QWidget):
 
         clouds, stars = scene.catalogue(cam, self.star_data)
         lines, bodies, labels = scene.solar(cam, self, self.paths)
+        asteroid = None
+        if self.small_body and 0.04 < self.body_extent / radius < 8:
+            if self.paths:
+                lines.append(scene.paths(cam.camera(self.body_path), [88, 218, 179]))
+            pos = cam.camera(self.body_pos)
+            if cam.visible(pos):
+                asteroid = cam.pixel(pos)
+                clouds.append(np.array([np.r_[pos, 116, 255, 210, 5.0]]))
         rings = []
         core = None
         if radius > 500 * c.LY:
@@ -338,6 +352,17 @@ class Space(W.QWidget):
                         max(11, size + 6),
                     )
 
+        if asteroid is not None:
+            name = self.small_body["catalogue"]["object"]["fullname"].strip()
+            tag(asteroid, name, MINT, 14)
+            self.hits.append(
+                (
+                    asteroid,
+                    name,
+                    distance(np.linalg.norm(self.body_pos)) + " from Sun",
+                    None,
+                )
+            )
         identify(labels, np.zeros(2))
         for pt, name, dist in stars:
             if len(self.boxes) < 22 and np.linalg.norm(pt - cam.center) > 30:
@@ -408,9 +433,10 @@ class Space(W.QWidget):
         text(q, x0 - 5, h - 34, distance(length), BLUE)
 
 
-class Universe(W.QMainWindow):
-    def __init__(self):
+class Universe(W.QWidget):
+    def __init__(self, host=None):
         super().__init__()
+        self.host = host
         self.resize(1400, 890)
         self.setWindowTitle("Kepler   /   3D Atlas")
         self.space = Space()
@@ -419,7 +445,12 @@ class Universe(W.QMainWindow):
             b = btn(name, lambda value=radius: self.space.jump(value))
             b.setCheckable(True)
             self.steps.append(b)
-            QShortcut(QKeySequence(str(i + 1)), self, activated=b.click)
+            QShortcut(
+                QKeySequence(str(i + 1)),
+                self,
+                activated=b.click,
+                context=Qt.WidgetWithChildrenShortcut,
+            )
 
         def option(name, attr):
             b = W.QPushButton(name)
@@ -448,21 +479,38 @@ class Universe(W.QMainWindow):
             lambda n: self.space.focus(n - 1) if n else self.home()
         )
         self.description = label("")
-        self.description.setMinimumWidth(205)
+        self.description.setMinimumWidth(140)
+        self.description.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Preferred)
+        self.description.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.space.selected.connect(self.description.setText)
         self.space.changed.connect(self.refresh)
-        self.setCentralWidget(
+        self.paths = option("Orbits", "paths")
+        self.labels = option("Labels", "labels")
+        self.body_info = label("", "value")
+        self.body_info.setWordWrap(True)
+        self.body_info.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Preferred)
+        self.body_tools = row(
+            self.body_info,
+            btn("At epoch", lambda: self.overlay(self.space.small_body)),
+            btn(
+                "Orbit details", lambda: self.host.orbit_details(self.space.small_body)
+            ),
+            btn("Remove", self.remove_body),
+        )
+        self.body_tools.hide()
+        layout = W.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(
             panel(
                 row(
-                    label("KEPLER", "brand"),
-                    label("ATLAS", "heading"),
-                    None,
                     *self.steps,
                     None,
-                    option("Orbits", "paths"),
-                    option("Labels", "labels"),
+                    *([btn("JPL orbit…", host.orbit)] if host else []),
+                    self.paths,
+                    self.labels,
                     btn("Reset", self.home),
                 ),
+                self.body_tools,
                 self.space,
                 row(
                     self.play,
@@ -471,7 +519,6 @@ class Universe(W.QMainWindow):
                     self.timestamp,
                     self.tour,
                     self.follow_box,
-                    None,
                     self.description,
                 ),
                 row(
@@ -492,8 +539,56 @@ class Universe(W.QMainWindow):
             ("-", lambda: self.space.zoom_to(self.space.target + 0.32)),
             ("=", lambda: self.space.zoom_to(self.space.target - 0.32)),
         ]:
-            QShortcut(QKeySequence(key), self, activated=fn)
+            QShortcut(
+                QKeySequence(key),
+                self,
+                activated=fn,
+                context=Qt.WidgetWithChildrenShortcut,
+            )
+        self.apply_preferences()
         self.refresh()
+
+    def apply_preferences(self):
+        if self.host:
+            pref = self.host.settings
+            self.labels.setChecked(pref.value("atlasLabels", True, type=bool))
+            self.paths.setChecked(pref.value("atlasPaths", True, type=bool))
+            self.speed.setCurrentIndex(pref.value("speed", 3, type=int))
+
+    def overlay(self, data):
+        v = self.space
+        v.small_body = data
+        geo = data["geometry"]
+        v.body_path = np.asarray(geo["path_au"]) @ c.ECL
+        v.body_extent = np.linalg.norm(v.body_path, axis=1).max()
+        v.playing = False
+        epoch = geo["epoch_jd_tdb"]
+        v.set_time(epoch)
+        radius = max(2.2, 1.32 * v.body_extent)
+        v.jump(radius)
+        v.zoom_to(np.log10(radius), True)
+        self.paths.setChecked(True)
+        self.body_tools.show()
+        name = data["catalogue"]["object"]["fullname"].strip()
+        self.body_info.setText(
+            f"{name}   /   JPL  ·  two-body approximation   /   elements at JD {epoch:.2f} TDB"
+            + ("   ·   display time clipped" if v.jd != epoch else "")
+        )
+        self.refresh()
+
+    def remove_body(self):
+        self.space.small_body = None
+        self.body_tools.hide()
+        self.description.clear()
+        self.space.update()
+
+    def hideEvent(self, event):
+        self.space.tick.stop()
+        self.space.touring = False
+        self.space.playing = False
+        self.space.target = self.space.zoom
+        self.refresh()
+        super().hideEvent(event)
 
     def zoom(self, val):
         self.space.zoom_to(MAX - (MAX - self.minimum()) * val / 4000, True)
@@ -554,7 +649,6 @@ class Universe(W.QMainWindow):
 
 
 def start():
-    a = app()
-    win = Universe()
-    win.show()
-    return a.exec()
+    from .desktop import start as launch
+
+    return launch("3D Atlas")

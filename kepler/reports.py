@@ -123,7 +123,7 @@ def export(rid, parent):
         sub.set(xlabel="Elapsed hours", ylabel="Residual")
     elif eng in ("transit", "anomaly"):
         lines.append(
-            f"Quality zero • median detrending • {r['points']} used, {r['rejected']} excluded"
+            f"Quality zero • median detrending • {r['points']} accepted, {r['rejected']} excluded"
         )
         if eng == "transit":
             lines.extend(
@@ -138,6 +138,12 @@ def export(rid, parent):
                 lines.append(
                     f"NASA Exoplanet Archive {r['match']} • published {r['catalogue']['pl_orbper']} d"
                 )
+            if doc["params"].get("mask"):
+                p, t0, d = doc["params"]["mask"]
+                lines.append(
+                    f"Search excluded {sum(table['used'] == 0)} points around dips with P={p:.6f} d, epoch {t0:.6f}, half-width {0.65 * d:.6f} d."
+                )
+                table = table[table["used"] == 1]
             table.sort("phase")
             ax.plot(table["phase"], table["predicted"], c="#c65a14")
             x = table["phase"]
