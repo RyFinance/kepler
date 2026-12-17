@@ -241,3 +241,12 @@ def test_sector_holdout():
     assert recurrence.check(t, np.ones_like(t), fit)["state"] == "Weak at fixed times"
     valid = abs(t % 2 - 1) > 0.1
     assert recurrence.check(t[valid], y[valid], fit)["state"] == "Insufficient coverage"
+
+
+def test_oversized_window_has_no_phase_controls():
+    from kepler import recurrence
+
+    fit = dict(period_d=0.6, duration_h=4.8, epoch_bjd_tdb=2)
+    result = recurrence.check(np.arange(100), np.ones(100), fit)
+    assert result["controls"] == 0 and result["higher"] is None
+    assert result["state"] == "Too broad for phase controls"

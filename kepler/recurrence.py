@@ -6,8 +6,18 @@ from scipy.ndimage import median_filter
 
 def check(time, flux, fit):
     p, d, epoch = fit["period_d"], fit["duration_h"] / 24, fit["epoch_bjd_tdb"]
-    if not 0 < d < p / 4:
+    if not 0 < d < p:
         raise ValueError("Invalid duration or period")
+    if d >= p / 4:
+        return dict(
+            state="Too broad for phase controls",
+            depth=None,
+            covered=None,
+            expected=None,
+            events=[],
+            controls=0,
+            higher=None,
+        )
     t = np.asarray(time, dtype=float)
     f = np.asarray(flux, dtype=float)
     if len(t) < 40 or not np.all(np.diff(t) > 0):
