@@ -188,6 +188,8 @@ class Observatory(W.QWidget):
         )
         layout.addWidget(self.progress)
         layout.addWidget(self.message)
+        self.fields = label("", "value")
+        layout.addWidget(self.fields)
         self.notice = label("", "value")
         layout.addWidget(self.notice)
         layout.addWidget(split, 1)
@@ -197,7 +199,7 @@ class Observatory(W.QWidget):
         layout.addWidget(
             hint(
                 ("Automatic restart  ·  " if scheduled else "Manual restart  ·  ")
-                + "Continuous  ·  1 worker  ·  Rests at 25% battery  ·  TESS G09004  ·  4 nearest pixel fields per sector  ·  Unknown distances last"
+                + "Continuous  ·  Background search  ·  Rests at 25% battery  ·  TESS G09004  ·  All target fields  ·  Unknown distances last"
             )
         )
         self.poll = QTimer(self)
@@ -255,6 +257,12 @@ class Observatory(W.QWidget):
         self.stop.setEnabled(enabled)
         self.retry.setVisible(bool(st["counts"].get("error")))
         self.message.setText(st["message"][:140])
+        count = sum("image" in x["result"] for x in st["entries"])
+        misses = sum(x["result"].get("unmatched", 0) for x in st["entries"])
+        self.fields.setText(
+            f"Star fields   {count} / {total}   ·   {misses} unmatched   ·   "
+            + autonomy.get("field_status", "Waiting for pixel worker")
+        )
         latest = autonomy.get("latest-alert", "")
         self.notice.setVisible(bool(latest))
         self.notice.setText("Latest lead   ·   " + latest)
@@ -386,8 +394,8 @@ class Observatory(W.QWidget):
             self.pixels.setText(
                 (
                     "Pixel comparison queued."
-                    if t["field"]
-                    else "Light curve only. Pixel checks cover the four nearest fields per sector."
+                    if not r.get("pixel_error")
+                    else "Field check interrupted · " + r["pixel_error"]
                 )
                 if t
                 else ""

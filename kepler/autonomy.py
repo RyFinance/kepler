@@ -15,7 +15,6 @@ import numpy as np
 from . import lab, survey
 from . import store as s
 
-FIELDS = 4
 GIB = 1024**3
 
 
@@ -75,10 +74,10 @@ def enqueue(plan):
         if c.execute("SELECT 1 FROM auto_queue WHERE sector=?", (n,)).fetchone():
             return 0
         c.execute("INSERT INTO auto_settings VALUES(?,?)", (f"plan-{n}", s.dumps(plan)))
-        for index, t in enumerate(ordered):
+        for t in ordered:
             c.execute(
                 "INSERT INTO auto_queue(sector,tic,target) VALUES(?,?,?)",
-                (n, t["tic"], s.dumps(dict(t, field=index < FIELDS))),
+                (n, t["tic"], s.dumps(dict(t, field=False))),
             )
     return len(ordered)
 

@@ -102,6 +102,7 @@ To run continuously on macOS, install the per-user timer from this checkout with
 
 ```sh
 .venv/bin/python tools/survey_agent.py install
+.venv/bin/python tools/survey_agent.py install --fields
 .venv/bin/kepler auto start
 .venv/bin/kepler auto status
 ```
@@ -111,12 +112,13 @@ For a full JSON queue use `kepler auto status --full`. To disable the timer, pau
 ```sh
 .venv/bin/kepler auto pause
 .venv/bin/python tools/survey_agent.py remove
+.venv/bin/python tools/survey_agent.py remove --fields
 ```
 
 - The feed is NASA's [TESS G09004 program](https://heasarc.gsfc.nasa.gov/docs/tess/data/approved-programs/cycle9/G09004.txt). When the queue empties Kepler polls every six hours for additional sectors with complete two-minute product lists. Each new sector starts at the nearest TIC distance in parsecs. Missing distances and relative uncertainties of 25% or more sort last. One target can occur in multiple sectors.
 - One worker waits six seconds between targets on battery or two on power. It rests at 25% battery, elevated memory pressure or reported thermal throttling. macOS notifications and the latest lead banner flag planet review rows and unmatched sources. Notification delivery depends on Script Editor notification permissions and Focus settings. Use Planet review and Unmatched peaks to see all leads. A lock excludes competing workers. Failed rows get two retries after first attempts. **Retry errors** requeues failures. Kepler checks disk space between targets and pauses below 5 GiB free or once the store has grown by 2 GiB from its initial survey baseline. A single step can cross a threshold. Only the scientific archives need internet access.
 - The transit screen checks repeated dips, parity, secondary events, duty cycle, depth, variability harmonics and NASA planet and [TOI](https://exoplanetarchive.ipac.caltech.edu/docs/API_TOI_columns.html) period matches by TIC at queue creation. It reruns promising fits with a shorter median filter. Both fits share exposures. These conservative heuristics can reject genuine planets or admit artifacts. A flagged row is a lead for review. Detection and priority require separate validation.
-- The four nearest fields in each sector also get a small image search. A persistent interior peak in two time spans more than 1.5 pixels from the nearest proper-motion-adjusted Gaia DR3 entry is highlighted. The two stacks can share systematics. Blends, motion, saturation and pixel sampling limit interpretation. This does not cover the entire sky.
+- A second low-priority worker searches every completed target field, including previously skipped fields. New raw pixel files are temporary. The median stack, coordinates, archive URL and checksum remain available. Each new field may require around 45 MB of network traffic. A persistent interior peak in two time spans more than 1.5 pixels from the nearest proper-motion-adjusted Gaia DR3 entry is highlighted. The two stacks can share systematics. Blends, motion, saturation and pixel sampling limit interpretation. This does not cover the entire sky.
 - **Local models** has separate reasoning and vision profiles. Use a trusted, locally hosted OpenAI-compatible server with cloud routing disabled. Select its port and **List models**, then save the exact installed model ID for each role. Only a manual **Review selected transit** sends a fit summary and, for vision, a PNG to the selected loopback service. No automatic model downloads, model-controlled actions or submissions occur. The server's own network behavior depends on its configuration.
 
 ## Run a campaign

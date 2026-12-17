@@ -202,3 +202,27 @@ def test_energy_guard(monkeypatch):
         a.subprocess, "check_output", lambda *args, **kwargs: "Battery Power 24%"
     )
     assert a.pace()[1] == "low battery"
+
+
+def test_all_fields_backfill(home, monkeypatch):
+    from kepler import field_worker as worker
+
+    a.enqueue(dict(sector=109, targets=[dict(tic=i, pc=i) for i in range(1, 8)]))
+    with a.db() as c:
+        c.execute("""UPDATE auto_queue SET state='done',result='{"transit":"kept"}' """)
+    monkeypatch.setattr(s, "dataset", lambda key: key)
+    paths = []
+
+    def inspect(key, path):
+        paths.append(path)
+        path.write_bytes(b"pixels")
+        return dict(peaks=[])
+
+    monkeypatch.setattr(field, "inspect", inspect)
+    for i in range(1, 8):
+        row = worker.next_field()
+        assert row[2] == i
+        worker.step(row)
+    assert not worker.next_field()
+    assert all(not p.exists() for p in paths)
+    assert all(t["result"]["transit"] == "kept" for t in a.status(True)["entries"])

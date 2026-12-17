@@ -40,7 +40,7 @@ def peaks(frames):
     return positions, image
 
 
-def inspect(ds):
+def inspect(ds, temporary=None):
     url = ds["files"][0]["source"]
     if not url.startswith(
         "https://stpubdata.s3.amazonaws.com/tess/"
@@ -48,10 +48,17 @@ def inspect(ds):
         raise ValueError("Expected two-minute TESS product")
     url = url.removesuffix("_lc.fits") + "_tp.fits"
     rec = next((r for r in s.listing("survey-pixels") if r["source"] == url), None)
-    if not rec:
-        rec = s.acquire("image", url)
-        s.save(s.uid(), "survey-pixels", rec)
-    with fits.open(s.blob(rec)) as hd:
+    if not rec and temporary is not None:
+        s.fetch(url, temporary)
+        s.validate_fits(temporary)
+        rec = dict(source=url, sha256=s.sha(temporary), retained=False)
+        path = temporary
+    else:
+        if not rec:
+            rec = s.acquire("image", url)
+            s.save(s.uid(), "survey-pixels", rec)
+        path = s.blob(rec)
+    with fits.open(path) as hd:
         header = hd[0].header
         if ds["key"] != f"tic-{header['TICID']}-s{header['SECTOR']}":
             raise ValueError("Incorrect field")
