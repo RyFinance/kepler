@@ -226,3 +226,18 @@ def test_all_fields_backfill(home, monkeypatch):
     assert not worker.next_field()
     assert all(not p.exists() for p in paths)
     assert all(t["result"]["transit"] == "kept" for t in a.status(True)["entries"])
+
+
+def test_sector_holdout():
+    from kepler import recurrence
+
+    t = np.arange(0, 12, 0.002)
+    y = np.ones_like(t)
+    fit = dict(period_d=2, epoch_bjd_tdb=21, duration_h=1.92, depth=0.01)
+    y[abs(t % 2 - 1) < 0.04] = 0.99
+    measured = recurrence.check(t, y, fit)
+    assert measured["state"] == "Repeat to inspect"
+    assert measured["covered"] == 6
+    assert recurrence.check(t, np.ones_like(t), fit)["state"] == "Weak at fixed times"
+    valid = abs(t % 2 - 1) > 0.1
+    assert recurrence.check(t[valid], y[valid], fit)["state"] == "Insufficient coverage"
