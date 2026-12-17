@@ -1,0 +1,186 @@
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+import numpy as np
+import pytest
+
+from kepler import autonomy as a
+from kepler import field, local_models, survey
+from kepler import store as s
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "ROOT", tmp_path)
+    monkeypatch.setattr(a, "GIB", 1024 * 1024)
+    return tmp_path
+
+
+def test_schedule(home, monkeypatch):
+    assert survey.sectors(
+        "# Sector 110 targets observed\n3,x\n2,x\n# Sector 111 targets observed\n4,x"
+    ) == {110: {2, 3}, 111: {4}}
+    plan = dict(
+        sector=110, targets=[dict(tic=i, pc=d) for i, d in [(1, None), (2, 21), (3, 9)]]
+    )
+    assert a.enqueue(plan) == 3
+    assert a.enqueue(plan) == 0
+    a.enqueue(dict(sector=111, targets=[dict(tic=3, pc=9)]))
+    log = []
+
+    def process(n, t, r, save):
+        log.append((n, t["tic"]))
+        r["transit"] = "test"
+        save()
+        if len(log) == 1:
+            a.command("pause")
+            return False
+        return True
+
+    monkeypatch.setattr(a, "process", process)
+    a.put(enabled=True, refresh_after=1e12)
+    with a.exclusive():
+        a.tick()
+        assert not log
+    a.tick()
+    assert a.status(True)["entries"][0]["result"]["transit"] == "test"
+    a.tick()
+    assert len(log) == 1
+    a.put(enabled=True)
+    a.tick()
+    assert log[1:] == [(110, 3), (110, 2), (110, 1), (111, 3)]
+    assert a.status()["counts"] == {"done": 4}
+
+
+def test_repeatable_dips_and_aliases():
+    t = np.arange(0, 10, 0.02)
+    y = np.ones_like(t)
+    y[abs((t + 0.5) % 2 - 1) < 0.022] = 0.99
+    r = dict(
+        period_d=2,
+        epoch_bjd_tdb=0.5,
+        duration_h=1.08,
+        score=33,
+        depth=0.01,
+        flags=[],
+        table=dict(bjd_tdb=t, observed=y),
+    )
+    result = a.assess(dict(known=[]), r)
+    assert result["dips"] == 5 and not result["reasons"]
+    assert a.assess(dict(known=[["Existing", 1]]), r)["matches"] == ["Existing"]
+    a.check_variability(result, 0.4)
+    assert result["reasons"] and not result["review"]
+    r["secondary_z"] = -12
+    assert "Strong brightening at opposite phase" in a.vet(r)[0]
+    y[t > 2] = 1
+    assert a.vet(r)[1] == 1
+
+
+def test_pixels():
+    images = np.zeros((100, 11, 11))
+    images[:, 3:6, 3:6] = 2
+    images[:, 4, 4] = 10
+    images[:50, 8, 8] = 20
+    images[:, 1, 8] = 100
+    pos, _ = field.peaks(images)
+    assert pos == [[4.0, 4.0]]
+
+
+def test_local_text_and_vision(home, monkeypatch):
+    sent = []
+
+    class Service(BaseHTTPRequestHandler):
+        def send(self, payload):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+        def do_GET(self):
+            assert self.path == "/v1/models"
+            self.send(dict(data=[dict(id="fixture")]))
+
+        def do_POST(self):
+            assert self.path == "/v1/chat/completions"
+            sent.append(
+                json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            self.send(dict(choices=[dict(message=dict(content="review"))]))
+
+    r = dict(
+        period_d=1,
+        duration_h=1,
+        depth=0.01,
+        score=11,
+        flags=[],
+        events_sampled=5,
+        odd_even_z=1,
+        secondary_z=1,
+        table=dict(phase=[0, 0.1], observed=[0.99, 1]),
+    )
+    monkeypatch.setattr(a.lab, "load", lambda rid: dict(engine="transit", result=r))
+    with HTTPServer(("127.0.0.1", 0), Service) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for role in local_models.ROLES:
+                local_models.configure(role, server.server_port, "fixture")
+                assert local_models.run(role, "example")["advice"] == "review"
+        finally:
+            server.shutdown()
+            thread.join()
+    assert isinstance(sent[0]["messages"][0]["content"], str)
+    assert sent[1]["messages"][0]["content"][1]["image_url"]["url"].startswith(
+        "data:image/png;base64,"
+    )
+
+
+def test_full_survey_followup_and_resume(home, monkeypatch):
+    monkeypatch.setattr(s, "dataset", lambda key: dict(id=key))
+    calls = []
+
+    def calculate(engine, key, params, question):
+        calls.append((engine, params))
+        return dict(id=str(len(calls)))
+
+    t = np.arange(0, 10, 0.002)
+    y = np.ones_like(t)
+    y[abs((t + 0.5) % 2 - 1) < 0.04] = 0.99
+    r = dict(
+        period_d=2,
+        epoch_bjd_tdb=0.5,
+        duration_h=1.92,
+        score=33,
+        depth=0.01,
+        flags=[],
+        table=dict(bjd_tdb=t, observed=y),
+    )
+    monkeypatch.setattr(a.lab, "run", calculate)
+    monkeypatch.setattr(
+        a.lab,
+        "load",
+        lambda rid: dict(
+            result=r if rid in ("1", "2") else dict(period_d=0.8, events=[])
+        ),
+    )
+    monkeypatch.setattr(field, "inspect", lambda ds: dict(peaks=[dict(unmatched=True)]))
+    a.put(enabled=True)
+    target = dict(tic=34, field=True, known=[])
+    result = {}
+    for _ in range(2):
+        assert a.process(109, target, result, lambda: None)
+        assert result["review"] and result["unmatched"] == 1
+    assert calls == [
+        ("transit", dict(window=1.2)),
+        ("transit", dict(window=0.7)),
+        ("flare", {}),
+    ]
+
+
+def test_survey_limit(home, monkeypatch):
+    a.enqueue(dict(sector=1, targets=[dict(tic=1, pc=2)]))
+    a.put(enabled=True)
+    monkeypatch.setattr(a, "DAILY", 0)
+    a.tick()
+    assert a.status()["counts"] == dict(waiting=1)
+    assert "Daily" in a.status()["message"]

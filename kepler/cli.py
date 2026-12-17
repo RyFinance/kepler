@@ -16,6 +16,14 @@ def execute(a):
     cmd = a.command
     action = a.action
     key = a.key
+    if cmd == "local":
+        from . import local_models
+
+        return local_models.run(action, key)
+    if cmd == "auto":
+        from . import autonomy
+
+        return autonomy.command(action, a.full)
     if cmd == "atlas" and action == "lookup":
         from .atlas import lookup
 
@@ -151,13 +159,15 @@ def main():
     p = argparse.ArgumentParser(
         prog="kepler",
         description="Local astronomical research workstation",
-        epilog="Actions: sources list | data search/download/import/list | object inspect | parallax period/reconstruct/validate | transit search/vet | track detect/identify | anomaly scan | flare scan | campaign create/list/run/status/pause/resume/cancel/review | experiment history/show/run | benchmark run | report export",
+        epilog="Actions: auto start/status/pause/resume/retry/tick | sources list | data search/download/import/list | object inspect | parallax period/reconstruct/validate | transit search/vet | track detect/identify | anomaly scan | flare scan | campaign create/list/run/status/pause/resume/cancel/review | experiment history/show/run | benchmark run | report export",
     )
     p.add_argument(
         "command",
         nargs="?",
         default="desktop",
         choices=[
+            "local",
+            "auto",
             "atlas",
             "evolution",
             "universe",

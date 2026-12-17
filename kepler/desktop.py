@@ -205,6 +205,7 @@ class Workstation(W.QMainWindow):
             ("Research", "⌘1"),
             ("3D Atlas", "⌘2"),
             ("Discovery", "⌘3"),
+            ("Autonomy", "⌘4"),
             ("Guide", "⌘/"),
         ]:
             b = btn(name, lambda key=name: self.navigate(key))
@@ -349,6 +350,7 @@ class Workstation(W.QMainWindow):
         self.action("Research", "Ctrl+1", lambda: self.navigate("Research"))
         self.action("3D Atlas", "Ctrl+2", self.universe)
         self.action("Discovery", "Ctrl+3", self.discovery)
+        self.action("Autonomy", "Ctrl+4", lambda: self.navigate("Autonomy"))
         self.action("Settings", "Ctrl+,", self.preferences)
         self.action("Reset research layout", "", self.reset_layout)
         self.action("Solar System and Milky Way", "Ctrl+U", self.universe)
@@ -427,6 +429,10 @@ class Workstation(W.QMainWindow):
         if name not in self.sections:
             if name == "3D Atlas":
                 page = self.scale_explorer = Universe(self)
+            elif name == "Autonomy":
+                from .observatory import Observatory
+
+                page = Observatory(self)
             elif name == "Discovery":
                 page = self.discover = Discovery(self)
             else:

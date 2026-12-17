@@ -30,6 +30,7 @@ The unsigned launcher uses this checkout. Keep it and its virtual environment in
 | Research · ⌘1 | Open a dataset or past run. Inspector shows fitted values, Parameters sets up the next analysis and Evidence includes limitations and provenance. |
 | 3D Atlas · ⌘2 | Orbit a planet, examine a small body's path or zoom out to the Milky Way. Animation pauses when leaving this view. |
 | Discovery · ⌘3 | Build a local campaign, inspect task progress, review ranked results and export a shortlist. |
+| Autonomy · ⌘4 | Run a nearby-first TESS search, check candidate evidence and connect optional local models. |
 | Guide · ⌘/ | Set up an example and learn which checks matter for each method. |
 
 Press **⌘K** to find commands, targets and previous runs by name, method or ID. Terms can appear in any order. The installer backs up the previous Atlas-only launcher if it matches this checkout. Both desktop commands now open the same application.
@@ -92,6 +93,31 @@ Check the original aperture, sky background, other stars on the same detector an
 Select **(108) Hecuba**, then **Track → Run analysis**. Five public ZTF cutouts are registered with their WCS. Press Space to blink frames. Four centroids link across the field. Frame 2 saturates and is omitted from the fit. Compare separations against the cached Palomar I41 Horizons prediction in Evidence. The field and comparison target were selected in advance. The association is a known-object check. No orbit was inferred.
 
 ![Hecuba in registered ZTF images](docs/Track.png)
+
+## Background survey
+
+Open **Autonomy (⌘4)** and choose **Resume**. Each batch visits up to six TESS targets. Use **Pause** to stop after the active step, including any download already in progress. You can close the app while a batch runs. The queue, fit IDs, input manifests and progress live in the local Kepler store. **Inspect transit** opens the selected run in Research. **Second fit** appears on targets that passed the first screen. **Flares** opens the light curve's separate stellar activity search.
+
+To run continuously on macOS, install the per-user timer from this checkout with its virtual environment. The timer checks every ten minutes while logged in and awake. It respects the pause switch and resumes after login. Without the timer, Start runs a single batch.
+
+```sh
+.venv/bin/python tools/survey_agent.py install
+.venv/bin/kepler auto start
+.venv/bin/kepler auto status
+```
+
+For a full JSON queue use `kepler auto status --full`. To disable the timer, pause first, wait for the active step to finish and remove it.
+
+```sh
+.venv/bin/kepler auto pause
+.venv/bin/python tools/survey_agent.py remove
+```
+
+- The feed is NASA's [TESS G09004 program](https://heasarc.gsfc.nasa.gov/docs/tess/data/approved-programs/cycle9/G09004.txt). When the queue empties Kepler polls every six hours for additional sectors with complete two-minute product lists. Each new sector starts at the nearest TIC distance in parsecs. Missing distances and relative uncertainties of 25% or more sort last. One target can occur in multiple sectors.
+- At most 48 target rows are processed per UTC day. A lock excludes competing workers. Failed rows get two retries after first attempts. **Retry errors** requeues failures. Kepler checks disk space between targets and pauses below 5 GiB free or once the store has grown by 2 GiB from its initial survey baseline. A single step can cross a threshold. Only the scientific archives need internet access.
+- The transit screen checks repeated dips, parity, secondary events, duty cycle, depth, variability harmonics and NASA planet and [TOI](https://exoplanetarchive.ipac.caltech.edu/docs/API_TOI_columns.html) period matches by TIC at queue creation. It reruns promising fits with a shorter median filter. Both fits share exposures. These conservative heuristics can reject genuine planets or admit artifacts. A flagged row is a lead for review. Detection and priority require separate validation.
+- The four nearest fields in each sector also get a small image search. A persistent interior peak in two time spans more than 1.5 pixels from the nearest proper-motion-adjusted Gaia DR3 entry is highlighted. The two stacks can share systematics. Blends, motion, saturation and pixel sampling limit interpretation. This does not cover the entire sky.
+- **Local models** has separate reasoning and vision profiles. Use a trusted, locally hosted OpenAI-compatible server with cloud routing disabled. Select its port and **List models**, then save the exact installed model ID for each role. Only a manual **Review selected transit** sends a fit summary and, for vision, a PNG to the selected loopback service. No automatic model downloads, model-controlled actions or submissions occur. The server's own network behavior depends on its configuration.
 
 ## Run a campaign
 
