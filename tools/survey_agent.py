@@ -40,7 +40,7 @@ def configure(action):
             Label=LABEL,
             WorkingDirectory=str(ROOT),
             ProgramArguments=[sys.executable, "-m", "kepler.cli", "auto", "tick"],
-            StartInterval=600,
+            StartInterval=60,
             RunAtLoad=True,
             ProcessType="Background",
             Nice=10,

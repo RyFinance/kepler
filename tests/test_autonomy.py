@@ -14,6 +14,7 @@ from kepler import store as s
 def home(monkeypatch, tmp_path):
     monkeypatch.setattr(s, "ROOT", tmp_path)
     monkeypatch.setattr(a, "GIB", 1024 * 1024)
+    monkeypatch.setattr(a, "pace", lambda: (0, None))
     return tmp_path
 
 
@@ -180,7 +181,24 @@ def test_full_survey_followup_and_resume(home, monkeypatch):
 def test_survey_limit(home, monkeypatch):
     a.enqueue(dict(sector=1, targets=[dict(tic=1, pc=2)]))
     a.put(enabled=True)
-    monkeypatch.setattr(a, "DAILY", 0)
+    monkeypatch.setattr(a, "pace", lambda: (0, "low battery"))
     a.tick()
     assert a.status()["counts"] == dict(waiting=1)
-    assert "Daily" in a.status()["message"]
+    assert "low battery" in a.status()["message"]
+
+
+def test_alert_once(home, monkeypatch):
+    sent = []
+    monkeypatch.setattr(a.sys, "platform", "darwin")
+    monkeypatch.setattr(a.subprocess, "run", lambda *args, **kwargs: sent.append(args))
+    for _ in range(2):
+        a.alert(1, 109, dict(tic=7), dict(review=True, unmatched=0))
+    assert len(sent) == 1 and "TIC 7" in a.get("latest-alert")
+
+
+def test_energy_guard(monkeypatch):
+    monkeypatch.setattr(a.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        a.subprocess, "check_output", lambda *args, **kwargs: "Battery Power 24%"
+    )
+    assert a.pace()[1] == "low battery"

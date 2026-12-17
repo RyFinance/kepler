@@ -1,8 +1,9 @@
-"""Local, resumable TESS survey. One writer, finite batches, no automatic publication."""
+"""Local, resumable TESS survey. One writer, resource checks, no automatic publication."""
 
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,8 +15,6 @@ import numpy as np
 from . import lab, survey
 from . import store as s
 
-BATCH = 6
-DAILY = 48
 FIELDS = 4
 GIB = 1024**3
 
@@ -244,6 +243,59 @@ def status(full=False):
     )
 
 
+def pace():
+    if sys.platform != "darwin":
+        return 3, None
+
+    def read(*args):
+        return subprocess.check_output(args, text=True, timeout=4)
+
+    power = read("/usr/bin/pmset", "-g", "batt")
+    battery = "Battery Power" in power
+    level = re.search(r"(\d+)%", power)
+    if battery and (not level or int(level[1]) <= 25):
+        return 0, "low battery"
+    if int(read("/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level")) > 1:
+        return 0, "memory pressure"
+    thermal = read("/usr/bin/pmset", "-g", "therm")
+    if any(
+        int(n) > 0
+        for n in re.findall(
+            r"(?:Thermal|Performance)_Warning_Level\s*=\s*(\d+)", thermal
+        )
+    ) or any(
+        int(n) < 90
+        for n in re.findall(r"CPU_(?:Speed|Scheduler)_Limit\s*=\s*(\d+)", thermal)
+    ):
+        return 0, "thermal throttling"
+    return (6 if battery else 2), None
+
+
+def alert(seq, sector, target, result):
+    for key, name in [
+        ("review", "Transit candidate"),
+        ("unmatched", "Unmatched light source"),
+    ]:
+        token = f"alert-{seq}-{key}"
+        if not result.get(key) or get(token):
+            continue
+        text = f"{name} · TIC {int(target['tic'])} · S{int(sector)}. Open Kepler Autonomy to review."
+        put(**{token: text, "latest-alert": text})
+        if sys.platform == "darwin":
+            try:
+                subprocess.run(
+                    [
+                        "/usr/bin/osascript",
+                        "-e",
+                        f'display notification "{text}" with title "Kepler · Review needed" sound name "Glass"',
+                    ],
+                    timeout=5,
+                    check=True,
+                )
+            except (OSError, subprocess.SubprocessError):
+                put(**{token + "-failed": True})
+
+
 def tick():
     with exclusive() as locked:
         if not locked or not get("enabled"):
@@ -252,14 +304,12 @@ def tick():
             put(baseline=usage())
         with db() as c:
             c.execute("UPDATE auto_queue SET state='waiting' WHERE state='running'")
-            used = c.execute(
-                "SELECT count(*) FROM auto_queue WHERE attempted LIKE ?",
-                (s.now()[:10] + "%",),
-            ).fetchone()[0]
-        if used >= DAILY:
-            return note("Daily target limit reached. Resumes next UTC day.")
-        msg = "New sector queued"
-        for _ in range(min(BATCH, DAILY - used)):
+        while True:
+            delay, reason = pace()
+            if reason:
+                return note(
+                    "Resting · " + reason + ". Automatic retry in about a minute."
+                )
             if not get("enabled"):
                 return
             if (
@@ -322,8 +372,10 @@ def tick():
             note(f"{state.title()} · {msg}" + (f" · {error}" if error else ""))
             if state == "waiting":
                 return
-        if get("enabled"):
-            note("Batch complete · " + msg)
+            alert(i, n, target, result)
+            if not get("enabled"):
+                return
+            time.sleep(delay)
 
 
 def command(action, full=False):

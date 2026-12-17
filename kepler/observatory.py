@@ -188,14 +188,16 @@ class Observatory(W.QWidget):
         )
         layout.addWidget(self.progress)
         layout.addWidget(self.message)
+        self.notice = label("", "value")
+        layout.addWidget(self.notice)
         layout.addWidget(split, 1)
         scheduled = (
             Path.home() / "Library/LaunchAgents/org.keplerresearch.survey.plist"
         ).exists()
         layout.addWidget(
             hint(
-                ("Mac timer every 10 min  ·  " if scheduled else "Manual batches  ·  ")
-                + "6 targets per batch  ·  48 per UTC day  ·  TESS G09004  ·  4 nearest pixel fields per sector  ·  Unknown distances last"
+                ("Automatic restart  ·  " if scheduled else "Manual restart  ·  ")
+                + "Continuous  ·  1 worker  ·  Rests at 25% battery  ·  TESS G09004  ·  4 nearest pixel fields per sector  ·  Unknown distances last"
             )
         )
         self.poll = QTimer(self)
@@ -249,10 +251,13 @@ class Observatory(W.QWidget):
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
         self.go.setEnabled(not busy)
-        self.go.setText("Run batch" if enabled else "Resume")
+        self.go.setText("Scan now" if enabled else "Resume")
         self.stop.setEnabled(enabled)
         self.retry.setVisible(bool(st["counts"].get("error")))
         self.message.setText(st["message"][:140])
+        latest = autonomy.get("latest-alert", "")
+        self.notice.setVisible(bool(latest))
+        self.notice.setText("Latest lead   ·   " + latest)
         if force or st["entries"] != self.items:
             self.items = st["entries"]
             self.filter()
