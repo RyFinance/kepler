@@ -132,6 +132,7 @@ def execute(a):
         ("transit", "vet"),
         ("transit", "search"),
         ("anomaly", "scan"),
+        ("flare", "scan"),
     ]:
         engine = "period" if action == "period" else cmd
         params = json.loads(a.params)
@@ -150,7 +151,7 @@ def main():
     p = argparse.ArgumentParser(
         prog="kepler",
         description="Local astronomical research workstation",
-        epilog="Actions: sources list | data search/download/import/list | object inspect | parallax period/reconstruct/validate | transit search/vet | track detect/identify | anomaly scan | campaign create/list/run/status/pause/resume/cancel/review | experiment history/show/run | benchmark run | report export",
+        epilog="Actions: sources list | data search/download/import/list | object inspect | parallax period/reconstruct/validate | transit search/vet | track detect/identify | anomaly scan | flare scan | campaign create/list/run/status/pause/resume/cancel/review | experiment history/show/run | benchmark run | report export",
     )
     p.add_argument(
         "command",
@@ -169,6 +170,7 @@ def main():
             "track",
             "transit",
             "anomaly",
+            "flare",
             "campaign",
             "experiment",
             "benchmark",

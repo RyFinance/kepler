@@ -1,6 +1,7 @@
 """Qt desktop client. Computation runs in a separate CLI process."""
 
 import json
+import re
 import sys
 
 import numpy as np
@@ -146,6 +147,11 @@ PARAMETERS = {
         ("low", 0.5, "Min period (d)"),
         ("high", 12.0, "Max period (d)"),
     ],
+    "Flare": [
+        ("window", 0.35, "Median window (d)"),
+        ("peak", 8.0, "Peak threshold"),
+        ("minimum", 3, "Minimum samples"),
+    ],
     "Anomaly": [("window", 1.2, "Median window (d)")],
     "Track": [
         ("sigma", 6.0, "Threshold (σ)"),
@@ -155,6 +161,7 @@ PARAMETERS = {
 }
 DESCRIPTIONS = {
     "Transit": "Find repeating dips with a box model. Period bounds and the baseline filter are in days. A window of 0 uses a constant baseline.",
+    "Flare": "Find fast, positive brightenings with a resolved decay. Compare with the same search on inverted flux. Inspect pixel data to check the source.",
     "Anomaly": "Group consecutive excursions beyond five robust standard deviations. A zero window keeps long-term variability.",
     "Track": "Link detections across dated FITS frames. The threshold selects peaks. Match radius controls positional agreement.",
     "Period": "Screen frequencies and harmonic assignments before fitting a shape. Daily aliases can mimic a spin period.",
@@ -173,8 +180,8 @@ def methods(role):
     return {
         "damit": ["Parallax", "Period"],
         "image": ["Track"],
-        "lc": ["Transit", "Anomaly"],
-        "csv": ["Transit", "Anomaly"],
+        "lc": ["Transit", "Anomaly", "Flare"],
+        "csv": ["Transit", "Anomaly", "Flare"],
     }[role]
 
 
@@ -247,6 +254,7 @@ class Workstation(W.QMainWindow):
             btn("Parameters", lambda: self.show_parameters()),
             space,
             btn("JPL orbit", self.orbit),
+            btn("TESS…", self.tess_target),
             btn("Import", self.import_data),
             btn("Export package", self.export),
             self.stop,
@@ -360,6 +368,7 @@ class Workstation(W.QMainWindow):
         self.action("Restore layout", "Ctrl+Shift+R", lambda: self.layout_store(False))
         self.action("Compact density", "Ctrl+Shift+C", self.density)
         self.action("Research tutorials", "Ctrl+/", self.guide)
+        self.action("Retrieve TESS by TIC", "", self.tess_target)
         self.action("Add DAMIT ID", "", self.add_damit)
         self.action("Atlas • JPL orbit", "Ctrl+J", self.orbit)
         self.default_layout = self.research.saveState()
@@ -663,6 +672,19 @@ class Workstation(W.QMainWindow):
                 w.setMaximumWidth(76)
                 layout.addWidget(row(label(title), None, w))
             self.knobs[k] = w, type(v)
+        if eng == "Flare":
+            peak_box = self.knobs["peak"][0]
+            layout.addWidget(
+                row(
+                    btn("Standard · 8", lambda: peak_box.setText("8")),
+                    btn("Sensitive · 6", lambda: peak_box.setText("6")),
+                )
+            )
+            layout.addWidget(
+                hint(
+                    "Sensitive lowers the peak threshold for faint bursts. Review additional candidates for noise, gaps and contamination. Scores rank peaks in units of local error or overall scatter, whichever is larger."
+                )
+            )
         self.mask = None
         if eng == "Transit" and self.doc and self.doc["engine"] == "transit":
             result = self.doc["result"]
@@ -781,6 +803,7 @@ class Workstation(W.QMainWindow):
                     transit="search",
                     track="detect",
                     anomaly="scan",
+                    flare="scan",
                 )[eng],
                 self.ds["id"] if self.ds else self.k,
                 "--params",
@@ -798,6 +821,38 @@ class Workstation(W.QMainWindow):
             ["data", "download", self.k, "--refresh"],
             lambda d: self.catalogue(d["key"]),
         )
+
+    def tess_target(self):
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle("Retrieve a TESS light curve")
+        current = re.fullmatch(r"tic-(\d+)-s(\d+)(-fast)?", self.k or "")
+        tic = W.QLineEdit(current[1] if current else "")
+        tic.setPlaceholderText("Numeric TIC ID")
+        sector = W.QSpinBox()
+        sector.setRange(1, 9999)
+        sector.setValue(int(current[2]) if current else 109)
+        fast = W.QCheckBox("20-second cadence")
+        form = W.QFormLayout(dialog)
+        form.addRow("TIC identifier", tic)
+        form.addRow("Sector", sector)
+        form.addRow(fast)
+        form.addRow(
+            hint(
+                "SPOC targets only. The default is two-minute cadence. Available sectors and cadences vary by star."
+            )
+        )
+        form.addRow(
+            row(btn("Cancel", dialog.reject), btn("Retrieve", dialog.accept, True))
+        )
+        if dialog.exec():
+            key = f"tic-{tic.text().strip()}-s{sector.value()}" + (
+                "-fast" if fast.isChecked() else ""
+            )
+
+            def loaded(d):
+                self.choose(d["key"], "Flare")
+
+            self.call(["data", "download", key], loaded)
 
     def add_damit(self):
         i, ok = W.QInputDialog.getInt(
@@ -1153,7 +1208,10 @@ class Workstation(W.QMainWindow):
                     ("Target", r.get("OBJECT", "Local")),
                     ("Samples", r["points"]),
                     ("Excluded", r["rejected"]),
-                    ("Period", f"{r['period_d']:.6f} d"),
+                    (
+                        "LS peak" if eng != "transit" else "Period",
+                        f"{r['period_d']:.6f} d",
+                    ),
                 ]
             )
             if eng == "transit":
@@ -1203,6 +1261,62 @@ class Workstation(W.QMainWindow):
                     self.t["predicted"][j],
                     pen=pg.mkPen(GOLD, width=2),
                 )
+            elif eng == "flare":
+                self.visual.setText("FLARE SEARCH   /   CANDIDATES")
+                self.fields(
+                    [
+                        ("TRANSIENTS", None),
+                        ("Brightenings", len(r["events"])),
+                        ("Inverted controls", len(r["negative_events"])),
+                        ("Peak score", f"{r['score']:.1f}"),
+                    ]
+                )
+                if r["events"]:
+                    picks = combo(
+                        [
+                            f"#{n + 1}   +{ev['excess_pct']:.2f}%"
+                            for n, ev in enumerate(r["events"])
+                        ]
+                    )
+                    self.controls.layout().addWidget(picks)
+                    detail = hint("")
+                    self.properties.layout().addWidget(detail)
+
+                    def show_peak(index):
+                        ev = r["events"][index]
+                        dt = (self.t["bjd_tdb"] - ev["time"]) * 1440
+                        width = max(
+                            20.0, ev["span_min"] * 1.3, 10 * np.median(np.diff(dt))
+                        )
+                        use = (dt >= -width) & (dt <= 1.5 * width)
+                        self.draw(
+                            self.centralplot,
+                            dt[use],
+                            100 * (self.t["observed"][use] - 1),
+                            "Minutes from brightest sample",
+                            "Excess (%)",
+                            GOLD,
+                            True,
+                        )
+                        warning = "  ·  ".join(ev.get("flags", []))
+                        detail.setText(
+                            warning
+                            + ("\n" if warning else "")
+                            + f"Peak BJD TDB {ev['time']:.6f}\n{ev['points']} samples over {ev['span_min']:.1f} min above threshold. Check for blending and detector artifacts."
+                        )
+
+                    picks.currentIndexChanged.connect(show_peak)
+                    show_peak(0)
+                else:
+                    self.draw(
+                        self.centralplot,
+                        self.t["bjd_tdb"] - self.t["bjd_tdb"][0],
+                        self.t["robust_z"],
+                        "Elapsed days",
+                        "Robust z",
+                        GOLD,
+                        True,
+                    )
             else:
                 self.fields(
                     [

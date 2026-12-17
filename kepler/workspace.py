@@ -74,6 +74,12 @@ class Guide(W.QScrollArea):
                     "Build a campaign",
                     host.discovery,
                 ),
+                (
+                    "07    /    STELLAR FLARES",
+                    "Enter a TESS target and sector. Run Flare, then switch between peaks above the plot. Compare the two-minute and 20-second data when available. Both sample the same telescope exposures. Gaps can hide short bursts.",
+                    "Retrieve TESS data",
+                    host.tess_target,
+                ),
             ]
         ):
             grid.addWidget(lesson(*entry), i // 3, i % 3)

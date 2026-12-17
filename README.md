@@ -79,6 +79,14 @@ Use **Search outside dips** on a transit result to set up a second search. Check
 
 ![Transit recovery](docs/Transit.png)
 
+### Search TESS for flares
+
+In **Research → TESS…**, enter a TIC number and sector with a SPOC light curve. Select the optional fast cadence only if the archive has a 20-second product. Kepler reads product names from the [MAST manifests](https://archive.stsci.edu/tess/bulk_downloads.html), checks the downloaded FITS identifiers and stores each cadence separately. Run **Flare**, then use the selector above the plot to switch peaks. **Parameters → Use in Discovery** applies the same settings to a campaign. Each row represents one light curve and can contain multiple events.
+
+Kepler divides quality-zero corrected flux by a running median. A trigger needs at least three consecutive elevated samples, a sharp rise and a resolved decline. Gaps inside or touching a candidate veto it. Nearby gaps are flagged. Standard requires a peak score of 8. Sensitive lowers this to 6, which can recover weaker events and admit more noise. The score uses the larger of robust scatter and the quoted uncertainty. Inverted triggers help diagnose artifacts. Neither diagnostic provides a false alarm probability.
+
+Check the original aperture, sky background, other stars on the same detector and target pixels before attributing a signal to a star. Two cadences share exposures. A strong event can be missed in one cadence if quality flags interrupt it. The Python helpers in `tools/flare_audit.py` accept a target pixel file, neighbouring light curves and a Gaia CSV for manual follow-up.
+
 ### 3. Follow (108) Hecuba
 
 Select **(108) Hecuba**, then **Track → Run analysis**. Five public ZTF cutouts are registered with their WCS. Press Space to blink frames. Four centroids link across the field. Frame 2 saturates and is omitted from the fit. Compare separations against the cached Palomar I41 Horizons prediction in Evidence. The field and comparison target were selected in advance. The association is a known-object check. No orbit was inferred.
@@ -87,7 +95,7 @@ Select **(108) Hecuba**, then **Track → Run analysis**. Five public ZTF cutout
 
 ## Run a campaign
 
-1. Open **Discovery** and choose Transit, Anomaly, Period, Parallax or Track. Select the local snapshots to use. **Retrieve** adds compatible built-in targets if any are missing. Alternatively, use **Parameters → Use in Discovery** in Research to copy one local dataset and its settings.
+1. Open **Discovery** and choose Transit, Flare, Anomaly, Period, Parallax or Track. Select the local snapshots to use. **Retrieve** adds compatible built-in targets if any are missing. Alternatively, use **Parameters → Use in Discovery** in Research to copy one local dataset and its settings.
 2. Name the campaign and review **Search parameters**. The cutoff is strict and specific to the method. For example, Transit uses box signal-to-noise and Parallax uses the improvement in held RMS over a constant model. Scores are screening statistics. They do not measure discovery probability.
 3. Choose **Start campaign**. **All tasks** shows errors, work in progress and completed runs, including those below the cutoff. A detached worker can continue after the window closes while the Mac is awake. Pause and cancel take effect between tasks. **Resume** continues interrupted work. **Retry errors** creates a separate campaign from failed tasks.
 4. Use **Review queue** to sort and filter results. Select a row for a diagnostic plot. Choose **Inspect in Research** for all evidence. Return to Discovery to save an append-only review, then choose **Next unreviewed**. **Export CSV** saves the visible rows in display order with run IDs, latest decisions and review history. For a complete run use **Export package** in Research. No results are submitted.

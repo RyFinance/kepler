@@ -121,7 +121,7 @@ def export(rid, parent):
         sub.scatter(x, a["residual"], s=5)
         sub.axhline(0, c="k", lw=0.6)
         sub.set(xlabel="Elapsed hours", ylabel="Residual")
-    elif eng in ("transit", "anomaly"):
+    elif eng in ("transit", "anomaly", "flare"):
         lines.append(
             f"Quality zero • median detrending • {r['points']} accepted, {r['rejected']} excluded"
         )
@@ -148,6 +148,24 @@ def export(rid, parent):
             ax.plot(table["phase"], table["predicted"], c="#c65a14")
             x = table["phase"]
             ax.set_xlabel("Orbital phase (cycles)")
+        elif eng == "flare":
+            lines.append(
+                f"{len(r['events'])} candidate brightenings, {len(r['negative_events'])} inverted triggers"
+            )
+            for ev in r["events"][:8]:
+                lines.append(
+                    f"BJD TDB {ev['time']:.6f} • +{ev['excess_pct']:.2f}% • {ev['points']} samples • score {ev['robust_z']:.1f}"
+                )
+            if r["events"]:
+                ev = r["events"][0]
+                x = (table["bjd_tdb"] - ev["time"]) * 1440
+                use = abs(x) < max(25, 1.5 * ev["span_min"])
+                x = x[use]
+                table = table[use]
+                ax.set_xlabel("Minutes from brightest sample")
+            else:
+                x = table["bjd_tdb"]
+                ax.set_xlabel("BJD TDB")
         else:
             lines.append(
                 f"Robust scatter {r['dispersion']:.6g} • {len(r['events'])} excursions • unresolved"

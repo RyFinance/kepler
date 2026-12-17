@@ -126,11 +126,16 @@ def run(engine, key, params=None, question="", stage="exploratory", run_id=None)
                 if "citations" in files:
                     r["citations"] = files["citations"].read_text(errors="replace")
             r["excluded_groups"] = drop
-        elif engine in ["transit", "anomaly"]:
+        elif engine in ["transit", "anomaly", "flare"]:
             from . import stellar
 
             t, y, e, details = stellar.photometry(files.get("lc") or files["csv"])
-            r = compute(stellar.analyze, t, y, e, engine)
+            if engine == "flare":
+                from .flares import screen
+
+                r = compute(screen, t, y, e)
+            else:
+                r = compute(stellar.analyze, t, y, e, engine)
             r.update(details)
             if "catalogue" in files:
                 record = json.loads(files["catalogue"].read_bytes())[0]
@@ -168,7 +173,7 @@ def run(engine, key, params=None, question="", stage="exploratory", run_id=None)
             },
         )
         # Keep queue updates light. Full evidence is checksum-verified when opened.
-        if engine == "transit":
+        if engine in ("transit", "flare"):
             meta["screening"] = {"flags": r["flags"]}
         elif engine == "period":
             meta["screening"] = {"score": r["periods"][0]["power"]}

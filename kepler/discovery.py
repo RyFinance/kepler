@@ -35,6 +35,11 @@ METRICS = {
         7.0,
         "Find periodic dips. Inspect parity, secondary eclipses and event coverage.",
     ),
+    "Flare": (
+        "Peak score",
+        0.0,
+        "Find sharp brightenings with a resolved tail. Check inverted controls and inspect individual events in Research.",
+    ),
     "Anomaly": (
         "Peak |z|",
         5.0,
@@ -693,7 +698,7 @@ class Discovery(W.QWidget):
             if not [
                 True,
                 bool(c["flags"]),
-                c["engine"] == "transit" and not c["flags"],
+                c["engine"] in ("transit", "flare") and not c["flags"],
                 not match or match == "Period mismatch",
             ][self.flag_filter.currentIndex()]:
                 continue
@@ -708,7 +713,7 @@ class Discovery(W.QWidget):
                 METRICS[c["engine"].title()][0],
                 float(f"{c['score']:.7g}"),
                 c["match"] or "Unchecked",
-                len(c["flags"]) if c["engine"] == "transit" else "—",
+                len(c["flags"]) if c["engine"] in ("transit", "flare") else "—",
                 last_review(c)["status"],
             ]
             for i, value in enumerate(values):
@@ -758,7 +763,7 @@ class Discovery(W.QWidget):
             return
         self.preview_title.setText(self.plot_evidence(doc))
         flags = "  ·  ".join(c["flags"]) or "No screening flags recorded"
-        if c["engine"] != "transit":
+        if c["engine"] not in ("transit", "flare"):
             flags = {
                 "parallax": "Check held residuals and alternate poles.",
                 "period": "Peaks can be harmonics or daily aliases.",
@@ -797,7 +802,18 @@ class Discovery(W.QWidget):
                 pen=pg.mkPen(GOLD, width=2),
             )
             return f"{r['period_d']:.5f} d  ·  {100 * r['depth']:.3f}% dip  ·  {r['events_sampled']} events"
-        if eng == "anomaly":
+        if eng == "flare" and r["events"]:
+            event = r["events"][0]
+            dt = (np.asarray(t["bjd_tdb"]) - event["time"]) * 1440
+            use = abs(dt) < max(event["span_min"] * 1.5, 25)
+            dots(
+                dt[use],
+                100 * (np.asarray(t["observed"])[use] - 1),
+                "Minutes from peak",
+                "Excess (%)",
+            )
+            return f"+{event['excess_pct']:.2f}%   ·   {len(r['events'])} candidates"
+        if eng in ("anomaly", "flare"):
             jd = np.asarray(t["bjd_tdb"])
             dots(jd - jd.min(), t["robust_z"], "Elapsed days", "Robust z")
             return f"{len(r['events'])} excursions  ·  {r['points']:,} samples"

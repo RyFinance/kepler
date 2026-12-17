@@ -99,6 +99,16 @@ def validate_fits(p):
                 if len(words) * 4 != end - start or int(words.sum()) % 4294967295:
                     raise ValueError("Invalid FITS checksum")
             if h.data is not None and h.data.size == 0:
+                # TESS target pixel products may have no recorded cosmic rays.
+                # Keep checksum and nonempty checks for science extensions.
+                if (
+                    h.name == "TARGET COSMIC RAY"
+                    and isinstance(h, fits.BinTableHDU)
+                    and "PIXELS" in hdus
+                    and "APERTURE" in hdus
+                    and hdus[0].header.get("TELESCOP") == "TESS"
+                ):
+                    continue
                 raise ValueError("Empty FITS extension")
 
 
@@ -288,6 +298,10 @@ def dataset(key, refresh=False):
                 for f in d["files"]:
                     blob(f)
                 return d
+    if key.startswith("tic-"):
+        from .tess import download
+
+        return download(key, refresh)
     return register(
         key, NAMES.get(key, key), [acquire(role, url) for role, url in products(key)]
     )
