@@ -1,5 +1,7 @@
 # KEPLER
 
+![Kepler local astronomy workstation with a stylized orbital diagram](docs/Kepler-Banner.png)
+
 Local astronomical research on macOS · **0.1.0 experimental**
 
 Select an asteroid and fit a rotating surface to its observed brightness. Drag the model, click a measurement to reconstruct the viewing geometry, and compare predictions with observations withheld from fitting. A separate stellar workflow searches for periodic dimming and a FITS workflow links moving sources. The desktop and command line share one local Python library with a C facet integrator.
@@ -20,6 +22,26 @@ open ~/Applications/Kepler.app
 ~~~
 
 The unsigned launcher uses this checkout. Keep it and its virtual environment in place. Rerun the installer if you move the folder. For terminal launch use `uv run --frozen kepler desktop`. This build was exercised on arm64 macOS with Python 3.12. It requires no paid service, LLM, account or discrete GPU. Raw observations and run history live under `~/Library/Application Support/Kepler`. Override with `KEPLER_HOME` before launching. Initial data acquisition contacts public archives. Cached runs and campaigns work offline.
+
+## Connect an AI client to Kepler
+
+After syncing the project, run the command for each client you use from the checkout root. These register a local stdio server for your user account. Restart an already open client session if its tools have not refreshed.
+
+```sh
+codex mcp add kepler -- "$PWD/.venv/bin/python" -I -m kepler.mcp_server
+opencode mcp add --global kepler -- "$PWD/.venv/bin/python" -I -m kepler.mcp_server
+claude mcp add --scope user --transport stdio kepler -- "$PWD/.venv/bin/python" -I -m kepler.mcp_server
+```
+
+Try asking “Use Kepler to show survey progress, list the review queue and compare each candidate across sectors.” The server exposes five read-only tools.
+
+- `survey_status` summarizes live progress and field coverage.
+- `survey_rows` pages through review flags, unmatched peaks, errors, recent queue rows or waiting targets.
+- `target_history` compares survey observations by TIC number.
+- `repeat_checks` reads held-out search results when the local research exports exist.
+- `check_transit` tests a fixed period in days, epoch in BJD TDB, duration in hours and fractional depth against a cached sector. Pick a sector excluded from the original fit.
+
+The server opens no listening port and cannot change the survey queue. Results returned to a client can enter that client's model context. A review flag or repeat alone cannot establish a discovery. If you move the checkout, update the absolute Python path in each client.
 
 ## One workstation
 
@@ -116,7 +138,7 @@ For a full JSON queue use `kepler auto status --full`. To disable the timer, pau
 ```
 
 - The feed is NASA's [TESS G09004 program](https://heasarc.gsfc.nasa.gov/docs/tess/data/approved-programs/cycle9/G09004.txt). When the queue empties Kepler polls every six hours for additional sectors with complete two-minute product lists. Each new sector starts at the nearest TIC distance in parsecs. Missing distances and relative uncertainties of 25% or more sort last. One target can occur in multiple sectors.
-- One worker waits six seconds between targets on battery or two on power. It rests at 25% battery, elevated memory pressure or reported thermal throttling. macOS notifications and the latest lead banner flag planet review rows and unmatched sources. Notification delivery depends on Script Editor notification permissions and Focus settings. Use Planet review and Unmatched peaks to see all leads. A lock excludes competing workers. Failed rows get two retries after first attempts. **Retry errors** requeues failures. Kepler checks disk space between targets and pauses below 5 GiB free or once the store has grown by 2 GiB from its initial survey baseline. A single step can cross a threshold. Only the scientific archives need internet access.
+- One worker waits six seconds between targets on battery or two on power. It rests at 25% battery, elevated memory pressure or reported thermal throttling. macOS notifications and the latest lead banner flag planet review rows and unmatched sources. Notification delivery depends on Script Editor notification permissions and Focus settings. Use Planet review and Unmatched peaks to see all leads. A lock excludes competing workers. Failed rows get two retries after first attempts. **Retry errors** requeues failures. Kepler checks disk space between targets and pauses below 10 GiB free plus a 128 MiB download buffer or once the store has grown by 3.5 GiB from its initial survey baseline. A single step can cross a threshold. Only the scientific archives need internet access.
 - The transit screen checks repeated dips, parity, secondary events, duty cycle, depth, variability harmonics and NASA planet and [TOI](https://exoplanetarchive.ipac.caltech.edu/docs/API_TOI_columns.html) period matches by TIC at queue creation. It reruns promising fits with a shorter median filter. Both fits share exposures. These conservative heuristics can reject genuine planets or admit artifacts. A flagged row is a lead for review. Detection and priority require separate validation.
 - A second low-priority worker searches every completed target field, including previously skipped fields. New raw pixel files are temporary. The median stack, coordinates, archive URL and checksum remain available. Each new field may require around 45 MB of network traffic. A persistent interior peak in two time spans more than 1.5 pixels from the nearest proper-motion-adjusted Gaia DR3 entry is highlighted. The two stacks can share systematics. Blends, motion, saturation and pixel sampling limit interpretation. This does not cover the entire sky.
 - **Local models** has separate reasoning and vision profiles. Use a trusted, locally hosted OpenAI-compatible server with cloud routing disabled. Select its port and **List models**, then save the exact installed model ID for each role. Only a manual **Review selected transit** sends a fit summary and, for vision, a PNG to the selected loopback service. No automatic model downloads, model-controlled actions or submissions occur. The server's own network behavior depends on its configuration.

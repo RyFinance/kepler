@@ -1,0 +1,40 @@
+import asyncio
+import os
+import sys
+
+import pytest
+
+pytest.importorskip("mcp")
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+def test_kepler_protocol(tmp_path):
+    async def probe():
+        config = StdioServerParameters(
+            command=sys.executable,
+            args=["-I", "-m", "kepler.mcp_server"],
+            env={**os.environ, "KEPLER_HOME": str(tmp_path)},
+            cwd=str(tmp_path),
+        )
+        async with stdio_client(config) as (rx, tx), ClientSession(rx, tx) as client:
+            await client.initialize()
+            tools = (await client.list_tools()).tools
+            assert len(tools) == 5 and all(t.annotations.readOnlyHint for t in tools)
+            status = await client.call_tool("survey_status", {})
+            assert not status.isError and status.structuredContent["stars_scanned"] == 0
+            assert (await client.call_tool("survey_rows", {"limit": 1000})).isError
+            assert (
+                await client.call_tool("target_history", {"tic": 1})
+            ).structuredContent["observations"] == []
+            params = dict(
+                tic=1,
+                sector=1,
+                period_days=2,
+                epoch_bjd_tdb=2460000,
+                duration_hours=1,
+                depth_fraction=0.01,
+            )
+            assert (await client.call_tool("check_transit", params)).isError
+
+    asyncio.run(probe())

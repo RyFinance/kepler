@@ -108,7 +108,7 @@ def analyze(t, f, e, mode="transit", window=1.2, low=0.5, high=12.0, mask=None):
     durations = np.array([0.045, 0.065, 0.085, 0.105, 0.13, 0.16, 0.2])
     freq_step = durations.min() / np.ptp(t[use]) ** 2
     count = int(np.ceil((1 / low - 1 / hi) / freq_step))
-    if count > 120000:
+    if count > 160000:
         raise ValueError("Narrow the frequency range or split the time series")
     periods = 1 / np.linspace(1 / low, 1 / hi, max(500, count))
     result = bls.power(periods, durations, oversample=10)

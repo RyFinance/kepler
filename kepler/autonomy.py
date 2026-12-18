@@ -210,6 +210,14 @@ def usage():
     return sum(p.stat().st_size for p in s.ROOT.iterdir() if p.is_file())
 
 
+def storage_limit():
+    # Reserve room for the next light curve and temporary pixel download.
+    return (
+        shutil.disk_usage(s.ROOT).free < 10 * GIB + 128 * 1024**2
+        or usage() - get("baseline", 0) >= 3.5 * GIB
+    )
+
+
 def status(full=False):
     with db() as c:
         counts = dict(c.execute("SELECT state,count(*) FROM auto_queue GROUP BY state"))
@@ -311,10 +319,7 @@ def tick():
                 )
             if not get("enabled"):
                 return
-            if (
-                shutil.disk_usage(s.ROOT).free < 5 * GIB
-                or usage() - get("baseline") >= 2 * GIB
-            ):
+            if storage_limit():
                 put(enabled=False)
                 return note(
                     "Paused at storage limit. Check free space and survey growth."

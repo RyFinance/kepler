@@ -2,7 +2,6 @@
 
 import fcntl
 import json
-import shutil
 import time
 from tempfile import TemporaryDirectory
 
@@ -58,10 +57,7 @@ def main():
             delay, reason = a.pace()
             if reason:
                 return a.put(field_status="Resting · " + reason)
-            if (
-                shutil.disk_usage(s.ROOT).free < 5 * a.GIB
-                or a.usage() - a.get("baseline", 0) >= 2 * a.GIB
-            ):
+            if a.storage_limit():
                 return a.put(field_status="Resting · storage limit")
             row = next_field()
             if not row:

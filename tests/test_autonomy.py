@@ -250,3 +250,18 @@ def test_oversized_window_has_no_phase_controls():
     result = recurrence.check(np.arange(100), np.ones(100), fit)
     assert result["controls"] == 0 and result["higher"] is None
     assert result["state"] == "Too broad for phase controls"
+
+
+def test_survey_storage_limit(home, monkeypatch):
+    from types import SimpleNamespace
+
+    a.put(baseline=123)
+    disk = SimpleNamespace(free=10 * a.GIB + 128 * 1024**2)
+    monkeypatch.setattr(a.shutil, "disk_usage", lambda path: disk)
+    monkeypatch.setattr(a, "usage", lambda: 123 + 3.5 * a.GIB - 1)
+    assert not a.storage_limit()
+    disk.free -= 1
+    assert a.storage_limit()
+    disk.free += 1
+    monkeypatch.setattr(a, "usage", lambda: 123 + 3.5 * a.GIB)
+    assert a.storage_limit()
