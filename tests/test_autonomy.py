@@ -265,3 +265,140 @@ def test_survey_storage_limit(home, monkeypatch):
     disk.free += 1
     monkeypatch.setattr(a, "usage", lambda: 123 + 3.5 * a.GIB)
     assert a.storage_limit()
+
+
+def test_catalog_retry_reuses_stack(home, monkeypatch):
+    from kepler import field_worker as worker
+
+    a.enqueue(dict(sector=7, targets=[dict(tic=22, pc=8)]))
+    with a.db() as db:
+        db.execute("UPDATE auto_queue SET state='done'")
+    calls = []
+    prepared = dict(stack=[[2]], positions=[[0, 0]])
+
+    def unavailable(*args):
+        calls.append(True)
+        raise field.CatalogUnavailable(prepared, OSError("503"))
+
+    monkeypatch.setattr(s, "dataset", lambda key: {})
+    monkeypatch.setattr(field, "inspect", unavailable)
+    worker.step(worker.next_field())
+    assert worker.next_field() is None
+    with a.db() as db:
+        db.execute("UPDATE auto_queue SET result=json_set(result,'$.retry_at',0)")
+
+    def retry(image):
+        assert image == prepared
+        return dict(peaks=[], stack=image["stack"])
+
+    monkeypatch.setattr(field, "match_catalog", retry)
+    worker.step(worker.next_field())
+    data = a.status(True)["entries"][0]["result"]
+    assert len(calls) == 1 and data["image"]["stack"] == [[2]]
+    assert not ({"pending_catalog", "pixel_error", "retry_at"} & data.keys())
+
+
+def test_cached_extra_sectors(home):
+    from kepler import mcp_review as m
+
+    for n in [4, 5, 6]:
+        s.save(str(n), "dataset", dict(key=f"tic-10-s{n}"))
+    rows = [
+        (
+            10,
+            5,
+            json.dumps(
+                dict(
+                    fit_id="f",
+                    warnings=[],
+                    dip_score=3,
+                    bright_score=1,
+                    tic=10,
+                    sector=5,
+                    period=1,
+                )
+            ),
+        )
+    ]
+    with a.db() as db:
+        m.pending(db)
+        assert {x[2] for x in m.extra_sectors(db, rows)} == {4, 6}
+        db.execute(
+            "INSERT INTO mcp_checks VALUES('f','tic-10-s4',1,?)",
+            (json.dumps(dict(sector=4, state="Weak at fixed times")),),
+        )
+        assert [x[2] for x in m.extra_sectors(db, rows)] == [6]
+        assert "1 weak at fixed times" in m.screen_summary(db, rows)[1]
+
+
+def test_storage_rest_recovers_without_overriding_pause(home, monkeypatch):
+    from types import SimpleNamespace
+
+    floor = 10 * a.GIB + 128 * 1024**2
+    disk = SimpleNamespace(free=floor + int(0.20 * a.GIB))
+    monkeypatch.setattr(a.shutil, "disk_usage", lambda path: disk)
+    monkeypatch.setattr(a, "usage", lambda: 123)
+    alerts = []
+    monkeypatch.setattr(a, "notify", alerts.append)
+    monkeypatch.setattr(a, "process", lambda *args: True)
+    a.put(enabled=True, baseline=123, refresh_after=1e12)
+    a.enqueue(dict(sector=105, targets=[dict(tic=1, pc=3)]))
+    a.tick()
+    assert a.get("enabled") and not a.storage_limit()
+    assert a.get("download_rest") == "low free space"
+    disk.free = floor + int(0.30 * a.GIB)
+    a.tick()
+    assert a.status()["counts"] == {"waiting": 1} and len(alerts) == 1
+    a.command("pause")
+    disk.free = floor + a.GIB
+    a.tick()
+    assert a.status()["counts"] == {"waiting": 1} and not a.get("enabled")
+    a.put(enabled=True)
+    a.tick()
+    assert a.status()["counts"] == {"done": 1} and not a.get("download_rest")
+    disk.free = floor - 1
+    a.tick()
+    assert a.storage_limit() and a.get("enabled")
+    assert "Storage limit" in a.get("message")
+
+
+def test_custom_storage_reserve(home, monkeypatch):
+    from types import SimpleNamespace
+
+    disk = SimpleNamespace(free=2 * a.GIB + 128 * 1024**2)
+    monkeypatch.setattr(a.shutil, "disk_usage", lambda path: disk)
+    monkeypatch.setattr(a, "usage", lambda: 0)
+    assert a.storage_limit()
+    a.put(reserve_gib=2)
+    assert not a.storage_limit()
+    disk.free -= 1
+    assert a.storage_limit()
+    a.put(reserve_gib=0)
+    assert a.storage_limit()
+
+
+def test_local_advice_rejects_unrecognized_output(home, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        local_models, "mlx_installation", lambda: ("runner", "directory")
+    )
+
+    def answer(*args, **kwargs):
+        assert kwargs["env"]["HF_HUB_OFFLINE"] == "1"
+        assert "Only one sector" in kwargs["input"]
+        return SimpleNamespace(stdout="publish")
+
+    monkeypatch.setattr(local_models.subprocess, "run", answer)
+    with pytest.raises(ValueError, match="No usable diagnostic"):
+        local_models.mini_advice(dict(flags=[]))
+
+
+def test_model_cannot_hide_eclipse_warning():
+    text = local_models.explain_choice(
+        "ROTATION",
+        ["Near a stellar period", "Odd/even depth discrepancy or missing parity"],
+    )
+    assert local_models.CHECKS["BINARY"] in text
+    assert local_models.CHECKS["ROTATION"] in text
+    assert local_models.CHECKS["DETECTOR"] not in text

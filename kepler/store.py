@@ -40,14 +40,36 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+_schemas = set()
+
+
+class _Connection(sqlite3.Connection):
+    """Release SQLite page caches when a transaction context exits."""
+
+    def __exit__(self, *exc):
+        try:
+            return super().__exit__(*exc)
+        finally:
+            self.close()
+
+
 def db():
     ROOT.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(ROOT / "index.sqlite3", timeout=10)
-    conn.executescript("""
+    path = str(ROOT / "index.sqlite3")
+    conn = sqlite3.connect(path, timeout=10, factory=_Connection)
+    if path not in _schemas:
+        # A long comparison query must not block writes from all the scanners.
+        if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript("""
  CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,kind TEXT,created TEXT,data TEXT);
+ CREATE INDEX IF NOT EXISTS records_by_kind ON records(kind);
+ CREATE INDEX IF NOT EXISTS runs_by_dataset ON records(json_extract(data,'$.dataset')) WHERE kind='run';
+ CREATE INDEX IF NOT EXISTS datasets_by_key ON records(json_extract(data,'$.key')) WHERE kind='dataset';
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,state TEXT,config TEXT);
  CREATE TABLE IF NOT EXISTS tasks(job TEXT,idx INTEGER,state TEXT,run TEXT,error TEXT,PRIMARY KEY(job,idx));
  """)
+        _schemas.add(path)
     return conn
 
 
@@ -77,6 +99,44 @@ def listing(kind):
         ]
 
 
+def count(kind):
+    with db() as c:
+        return c.execute(
+            "SELECT count(*) FROM records WHERE kind=?", (kind,)
+        ).fetchone()[0]
+
+
+def run_headers(after=0):
+    """Small history projection. Reading full manifests here scales poorly."""
+    with db() as c:
+        return c.execute(
+            """SELECT rowid,id,json_extract(data,'$.name'),json_extract(data,'$.engine'),
+            json_extract(data,'$.summary.model'),json_extract(data,'$.started')
+            FROM records WHERE kind='run' AND rowid>? ORDER BY rowid DESC""",
+            (after,),
+        ).fetchall()
+
+
+def latest_run(dataset):
+    with db() as c:
+        row = c.execute(
+            """SELECT id FROM records WHERE kind='run' AND
+             json_extract(data,'$.dataset')=? ORDER BY rowid DESC LIMIT 1""",
+            (dataset,),
+        ).fetchone()
+        return row[0] if row else None
+
+
+def dataset_headers():
+    with db() as c:
+        return {
+            key: dict(id=rid, name=name, created=created, role=role)
+            for key, rid, name, created, role in c.execute("""SELECT json_extract(data,'$.key'),id,
+            json_extract(data,'$.name'),json_extract(data,'$.created'),json_extract(data,'$.files[0].role')
+            FROM records WHERE kind='dataset' ORDER BY rowid""")
+        }
+
+
 def blob(record):
     p = ROOT / record["sha256"]
     if sha(p) != record["sha256"]:
@@ -93,10 +153,16 @@ def validate_fits(p):
             end = info["datLoc"] + info["datSpan"]
             if "CHECKSUM" in h.header:
                 # Verify raw HDU directly, including products with CHECKSUM but no DATASUM.
-                words = np.fromfile(
-                    p, offset=start, count=(end - start) // 4, dtype=">u4"
-                )
-                if len(words) * 4 != end - start or int(words.sum()) % 4294967295:
+                total = 0
+                with open(p, "rb") as stream:
+                    stream.seek(start)
+                    for pos in range(start, end, 1024**2):
+                        size = min(end - pos, 1024**2)
+                        words = np.fromfile(stream, count=size // 4, dtype=">u4")
+                        if words.nbytes != size:
+                            raise ValueError("Truncated FITS data")
+                        total += int(words.sum())
+                if total % 4294967295:
                     raise ValueError("Invalid FITS checksum")
             if h.data is not None and h.data.size == 0:
                 # TESS target pixel products may have no recorded cosmic rays.
@@ -112,7 +178,7 @@ def validate_fits(p):
                 raise ValueError("Empty FITS extension")
 
 
-def fetch(url, p):
+def fetch(url, p, *, limit=LIMIT):
     for n in range(4):
         offset = p.stat().st_size if p.exists() else 0
         try:
@@ -135,12 +201,12 @@ def fetch(url, p):
                     "Content-Range", ""
                 ).startswith(f"bytes {offset}-"):
                     raise ValueError("Invalid range")
-                if int(r.headers.get("Content-Length", 0)) > LIMIT:
-                    raise ValueError("File exceeds 64 MiB")
+                if int(r.headers.get("Content-Length", 0)) > limit:
+                    raise ValueError(f"File exceeds {limit // 1024**2} MiB")
                 with p.open("ab" if r.status_code == 206 else "wb") as out:
                     for chunk in r.iter_content(65536):
-                        if out.tell() + len(chunk) > LIMIT:
-                            raise ValueError("File exceeds 64 MiB")
+                        if out.tell() + len(chunk) > limit:
+                            raise ValueError(f"File exceeds {limit // 1024**2} MiB")
                         out.write(chunk)
                 return
         except requests.RequestException as exc:
@@ -291,13 +357,29 @@ def register(key, name, files):
     )
 
 
+def cached_dataset(key):
+    """Latest cached dataset by ID or key, with no implicit download."""
+    with db() as conn:
+        row = conn.execute(
+            """
+            SELECT data FROM records WHERE rowid IN (
+                SELECT rowid FROM records WHERE kind='dataset' AND id=?
+                UNION ALL
+                SELECT rowid FROM records WHERE kind='dataset' AND json_extract(data,'$.key')=?
+            ) ORDER BY rowid DESC LIMIT 1
+        """,
+            (key, key),
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
 def dataset(key, refresh=False):
     if not refresh:
-        for d in listing("dataset"):
-            if key in [d["id"], d["key"]]:
-                for f in d["files"]:
-                    blob(f)
-                return d
+        cached = cached_dataset(key)
+        if cached:
+            for record in cached["files"]:
+                blob(record)
+            return cached
     if key.startswith("tic-"):
         from .tess import download
 

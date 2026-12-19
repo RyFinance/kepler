@@ -20,7 +20,16 @@ def test_kepler_protocol(tmp_path):
         async with stdio_client(config) as (rx, tx), ClientSession(rx, tx) as client:
             await client.initialize()
             tools = (await client.list_tools()).tools
-            assert len(tools) == 5 and all(t.annotations.readOnlyHint for t in tools)
+            assert {t.name for t in tools} == {
+                "screen_candidate",
+                "fit_transits",
+                "inspect_field",
+                "survey_status",
+                "survey_rows",
+                "target_history",
+                "repeat_checks",
+                "check_transit",
+            } and all(t.annotations.readOnlyHint for t in tools)
             status = await client.call_tool("survey_status", {})
             assert not status.isError and status.structuredContent["stars_scanned"] == 0
             assert (await client.call_tool("survey_rows", {"limit": 1000})).isError

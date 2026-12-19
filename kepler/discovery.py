@@ -422,11 +422,12 @@ class Discovery(W.QWidget):
             self.sources.item(i).data(Qt.UserRole): self.sources.item(i).checkState()
             for i in range(self.sources.count())
         }
-        cache = {d["key"]: d for d in reversed(s.listing("dataset"))}
+        cache = s.dataset_headers()
+        cached_ids = {d["id"] for d in cache.values()}
         self.sources.blockSignals(True)
         self.sources.clear()
         for key, d in cache.items():
-            if method not in methods(d["files"][0]["role"]):
+            if method not in methods(d["role"]):
                 continue
             a = item(
                 self.sources, d["name"], d["id"], d["created"] + "   /   " + d["id"]
@@ -438,9 +439,7 @@ class Discovery(W.QWidget):
             )
         if not reset:
             for rid, checked in prior.items():
-                if checked == Qt.Checked and not any(
-                    d["id"] == rid for d in cache.values()
-                ):
+                if checked == Qt.Checked and rid not in cached_ids:
                     d = s.get(rid, "dataset")
                     a = item(
                         self.sources,

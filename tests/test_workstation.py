@@ -337,3 +337,32 @@ def test_orbit_overlay(cache, desktop):
     np.testing.assert_allclose(cosmos.ECL @ v.space.body_pos, [-1, 0, 0], atol=1e-8)
     v.remove_body()
     assert v.space.small_body is None
+
+
+def test_instance_controls(cache, desktop, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    from kepler import instances as workers
+
+    starts = []
+    monkeypatch.setattr(workers, "ensure_running", lambda: starts.append(True))
+    desktop.nav["Instances"].click()
+    page = desktop.sections["Instances"]
+    assert page.timer.isActive()
+    page.add.click()
+    page.band.setCurrentIndex(1)
+    page.add.click()
+    assert page.table.rowCount() == 2
+
+    def click(action):
+        buttons = page.table.cellWidget(0, 5).findChildren(QPushButton)
+        next(b for b in buttons if action in b.text()).click()
+
+    click("Pause")
+    assert page.table.item(0, 1).text() == "Paused"
+    click("Resume")
+    click("Close")
+    assert len(starts) == 3 and page.table.rowCount() == 1
+    assert "Short" in page.table.item(0, 0).text()
+    desktop.nav["Research"].click()
+    assert not page.timer.isActive()

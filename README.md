@@ -33,13 +33,18 @@ opencode mcp add --global kepler -- "$PWD/.venv/bin/python" -I -m kepler.mcp_ser
 claude mcp add --scope user --transport stdio kepler -- "$PWD/.venv/bin/python" -I -m kepler.mcp_server
 ```
 
-Try asking “Use Kepler to show survey progress, list the review queue and compare each candidate across sectors.” The server exposes five read-only tools.
+Try asking “Use Kepler to show survey progress, list the review queue and compare each candidate across sectors.” The server exposes eight read-only tools.
 
 - `survey_status` summarizes live progress and field coverage.
 - `survey_rows` pages through review flags, unmatched peaks, errors, recent queue rows or waiting targets.
 - `target_history` compares survey observations by TIC number.
 - `repeat_checks` reads held-out search results when the local research exports exist.
-- `check_transit` tests a fixed period in days, epoch in BJD TDB, duration in hours and fractional depth against a cached sector. Pick a sector excluded from the original fit.
+- `check_transit` tests a fixed period in days, epoch in BJD TDB, duration in hours and fractional depth against a cached sector. Pick a sector excluded from the original fit. A timing match triggers checks on up to six cached stars from the same camera, detector and sector by default. Set `field_limit` from 0 to 16.
+- `fit_transits` searches one to four cached sectors together over a span up to 125 days. It compares dips with brightenings and can test the fitted timing in a separate `holdout` sector. Its scores assume white noise and do not correct for the number of periods searched.
+- `screen_candidate` checks a survey fit for smooth variations, similar stellar periods, brightenings and large implied sizes. The size estimate assumes an unblended, uniformly bright host with the radius in the FITS header. The 22 Earth radius warning is a review heuristic.
+- `inspect_field` returns the cached stack and Gaia matches. Supply both `ra_deg` and `dec_deg` to check a sky position in another sector. A local maximum alone is insufficient to identify a star.
+
+The reports timer checks up to three new flags and up to 36 timing pairs on battery or 60 on power per invocation, with a 150-second cutoff for starting pairs, including light curves cached outside the survey queue. It shows the remaining follow-up list and compares unmatched peaks in up to four other fields for each of the first five flagged observations. Original flags remain in Autonomy. The pixel worker prioritizes other sectors of a flagged field. If the Gaia service is unavailable it keeps a small image and coordinates for retry, subject to the three-attempt limit.
 
 The server opens no listening port and cannot change the survey queue. Results returned to a client can enter that client's model context. A review flag or repeat alone cannot establish a discovery. If you move the checkout, update the absolute Python path in each client.
 
@@ -53,7 +58,13 @@ The server opens no listening port and cannot change the survey queue. Results r
 | 3D Atlas · ⌘2 | Orbit a planet, examine a small body's path or zoom out to the Milky Way. Animation pauses when leaving this view. |
 | Discovery · ⌘3 | Build a local campaign, inspect task progress, review ranked results and export a shortlist. |
 | Autonomy · ⌘4 | Run a nearby-first TESS search, check candidate evidence and connect optional local models. |
+| Reports · ⌘5 | Read six-hour snapshots, local search results and cautions. |
+| Instances · ⌘6 | Start parallel searches, see which star each worker is fitting and pause or close individual workers. |
 | Guide · ⌘/ | Set up an example and learn which checks matter for each method. |
+
+In **Instances**, choose a period range and press **+ New instance**. Each row is a separate low-priority process using cached TESS sectors. The middle column shows the target and the data used for fitting and testing. **Cooling** is the delay between fits. Workers and the review timer lock each star while fitting, then save results by observation set and period range. A star can appear again for a different range or new observations.
+
+Pause or close takes effect after the current fit. Closing the desktop leaves searches running. **Autonomy** controls the global survey pause and the normal power, memory, temperature and storage guards still apply. The reports timer and desktop startup recover active searches after interruption. **Reports** includes the latest results.
 
 Press **⌘K** to find commands, targets and previous runs by name, method or ID. Terms can appear in any order. The installer backs up the previous Atlas-only launcher if it matches this checkout. Both desktop commands now open the same application.
 
@@ -125,6 +136,7 @@ To run continuously on macOS, install the per-user timer from this checkout with
 ```sh
 .venv/bin/python tools/survey_agent.py install
 .venv/bin/python tools/survey_agent.py install --fields
+.venv/bin/python tools/survey_agent.py install --reports
 .venv/bin/kepler auto start
 .venv/bin/kepler auto status
 ```
@@ -135,13 +147,43 @@ For a full JSON queue use `kepler auto status --full`. To disable the timer, pau
 .venv/bin/kepler auto pause
 .venv/bin/python tools/survey_agent.py remove
 .venv/bin/python tools/survey_agent.py remove --fields
+.venv/bin/python tools/survey_agent.py remove --reports
 ```
 
-- The feed is NASA's [TESS G09004 program](https://heasarc.gsfc.nasa.gov/docs/tess/data/approved-programs/cycle9/G09004.txt). When the queue empties Kepler polls every six hours for additional sectors with complete two-minute product lists. Each new sector starts at the nearest TIC distance in parsecs. Missing distances and relative uncertainties of 25% or more sort last. One target can occur in multiple sectors.
-- One worker waits six seconds between targets on battery or two on power. It rests at 25% battery, elevated memory pressure or reported thermal throttling. macOS notifications and the latest lead banner flag planet review rows and unmatched sources. Notification delivery depends on Script Editor notification permissions and Focus settings. Use Planet review and Unmatched peaks to see all leads. A lock excludes competing workers. Failed rows get two retries after first attempts. **Retry errors** requeues failures. Kepler checks disk space between targets and pauses below 10 GiB free plus a 128 MiB download buffer or once the store has grown by 3.5 GiB from its initial survey baseline. A single step can cross a threshold. Only the scientific archives need internet access.
+- The [survey source list](kepler/survey-sources.txt) points to NASA HEASARC TESS target programs. Kepler checks it as soon as the queue drains and every six hours while waiting for published products. It queues available two-minute light curves, skips TIC and sector pairs already in the queue, and downloads each observation as its scan starts. Each batch starts with the nearest targets. To customize the feeds, copy the list to the Kepler data folder and edit the HTTPS URLs there.
+- One worker waits six seconds between targets on battery or two on power. It rests at 25% battery, elevated memory pressure or reported thermal throttling. macOS notifications and the latest lead banner flag planet review rows and unmatched sources. Notification delivery depends on Script Editor notification permissions and Focus settings. Use Planet review and Unmatched peaks to see all leads. An atomic claim protects each queue row from simultaneous scans. Failed rows get two retries after first attempts. **Retry errors** requeues exhausted survey and image failures while retaining completed observations and pending catalog comparisons. Kepler keeps a per-installation reserve (default 10 GiB, minimum 2 GiB) plus a 128 MiB buffer. Downloads rest within 256 MiB of that reserve and resume with at least 384 MiB of headroom. The survey also respects its growth budget (default 3.5 GiB), resting downloads with less than 64 MiB left. Cached analysis can continue until the reserve or budget is reached. A step already in progress may cross a threshold. The timers check again automatically while enabled. A manual pause stays in effect. Only the scientific archives need internet access.
 - The transit screen checks repeated dips, parity, secondary events, duty cycle, depth, variability harmonics and NASA planet and [TOI](https://exoplanetarchive.ipac.caltech.edu/docs/API_TOI_columns.html) period matches by TIC at queue creation. It reruns promising fits with a shorter median filter. Both fits share exposures. These conservative heuristics can reject genuine planets or admit artifacts. A flagged row is a lead for review. Detection and priority require separate validation.
 - A second low-priority worker searches every completed target field, including previously skipped fields. New raw pixel files are temporary. The median stack, coordinates, archive URL and checksum remain available. Each new field may require around 45 MB of network traffic. A persistent interior peak in two time spans more than 1.5 pixels from the nearest proper-motion-adjusted Gaia DR3 entry is highlighted. The two stacks can share systematics. Blends, motion, saturation and pixel sampling limit interpretation. This does not cover the entire sky.
 - **Local models** has separate reasoning and vision profiles. Use a trusted, locally hosted OpenAI-compatible server with cloud routing disabled. Select its port and **List models**, then save the exact installed model ID for each role. Only a manual **Review selected transit** sends a fit summary and, for vision, a PNG to the selected loopback service. No automatic model downloads, model-controlled actions or submissions occur. The server's own network behavior depends on its configuration.
+
+**MiniCPM on Apple silicon** also works on demand without a server. If `mlx_lm.generate` is on the path or in `~/miniforge3/bin` and weights are installed under `~/Models/MiniCPM5-2B-MLX`, choose **Reasoning → List models → MiniCPM5-2B-MLX**. A local process chooses among five follow-up checks. Kepler keeps any conflicting warnings visible and rejects unsupported responses. Closing the process after each request frees the model memory.
+
+### Planning a week of local searches
+
+Run `python tools/prepare_week.py` in the project environment after acquiring TESS sector manifests. This checks the NASA Exoplanet Archive TOI and confirmed-planet tables and stages up to 6,000 additional observations. It selects follow-up sectors of flagged stars first, then groups nearby observing sectors to support independent tests. The batch stores its manifest and catalog references. The queue stores target IDs, not downloaded FITS files. Network access is needed as scans proceed.
+
+Each new observation uses one slot shared by all scanners. The reports service recalculates the interval from free disk space, the existing growth limit, queued work, and time remaining. It estimates 8.5 MiB per target with another GiB of margin. Actual storage and throughput depend on data products, system pressure and connectivity. Cached analysis, field checks and flag review continue between slots. The shared rate limit expires after seven days. The tool leaves the pause setting and storage limits unchanged. The Mac needs to be logged in and awake for sustained work.
+
+### Cache maintenance
+
+Kepler keeps original observations, catalog indexes and review evidence. After six hours, the reports timer can remove redundant plot files for single-sector survey results with two weak screens, a box score below 7 and no flares, follow-up, unmatched peak or review. It verifies that an offline replay reproduces the entire result before removal. Opening an archived result recomputes its plots locally and checks the original content digest. Changes to an analysis library may prevent an exact replay. In that case the app asks for a fresh analysis. On macOS, eligible new TESS files can also use lossless filesystem compression on AC power.
+
+### Unattended review
+
+Search instances prioritize independent sectors. When those are exhausted, the workers screen stars with a single observation. A fit uses the first 55% of the observation span. After a six-hour gap, Kepler tests the unchanged timing on the remaining data. The longest trial period is limited by coverage on both sides. **Reports → Single-sector screens** distinguishes those checks from independent measurements. A recheck is exploratory and never triggers a discovery alert.
+
+The reports timer checks up to one shortlisted target per cycle against the [Villanova TESS eclipsing binary catalog](https://tessebs.villanova.edu/). A matching period or harmonic adds a caution. If a single-sector recheck has no listed binary and a second light curve is in a local MAST manifest, Kepler can fetch one follow-up sector per cycle under its normal storage and power limits. Depth changes, alternating events, a strong opposite-phase signal, every-third-cycle dips, crowding and a very large implied radius are grounds for inspection. Tests are heuristic. A catalog miss never establishes novelty.
+
+When these manifests have no follow-up, the existing reports service can use [MAST TESSCut](https://astroquery.readthedocs.io/en/latest/api/astroquery.mast.TesscutClass.html) coverage and up to three [MIT QLP](https://archive.stsci.edu/hlsp/qlp) light curves per shortlisted fit. This route supports the aperture products before sector 94. It checks the predicted timing before any new fit. When the source and an independent period agree on a cycle count, the worker freezes an updated prediction for the remaining sectors. A deeper dip in larger apertures raises a blend caution, following the [TESS vetting approach](https://iopscience.iop.org/article/10.3847/1538-4365/abefe1). The 15% aperture threshold is a local heuristic. Period agreement and aperture trends alone cannot identify the host or confirm a planet.
+
+To measure sensitivity, run `.venv/bin/python tools/recovery_check.py --sample 16`. This inserts simulated transits into copies of real measurements and records the input hash, period and recovery outcome. The diagnostic routing audit in `tools/diagnostic_audit.py` compares the local model with check priorities on existing observations. Its agreement rate does not measure planet detection accuracy.
+
+
+**Reports (⌘5)** saves a snapshot every six hours. The local timer runs about every five minutes while logged in and awake. It updates the top of the latest report, including time, storage headroom and review backlog. **Recent searches** shows the latest 50 local period searches. **Matches and errors** filters for follow-up and interrupted fits. No external AI client needs to stay open.
+
+Each cycle tests one additional period range on cached TESS light curves with no known queue catalog entry. It uses the latest close triple when possible, otherwise a pair. Kepler fits the earlier sector or sectors and tests the last one at fixed times. The two searches cover 0.30–1 and 1–10 days. An inspection alert requires repeat timing plus support from the fit and comparison checks. Periods near stellar variability or its first harmonics, broad events, questionable depth, similar brightenings and limited controls prompt caution. Alerts still need independent validation.
+
+Up to three cached image stacks per cycle are searched at lower contrast. Positions beyond 1.5 pixels from the nearest Gaia entry are compared across different sectors of the same field. Agreement within 10 arcseconds goes in Reports for catalog and blend checks. This secondary screen does not change the main image flags.
 
 ## Run a campaign
 

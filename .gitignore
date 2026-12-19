@@ -9,3 +9,7 @@ work/
 exports/
 build/
 dist/
+
+# Local observation downloads, logs, and per-target research output
+agent-ms/*
+!agent-ms/*.py

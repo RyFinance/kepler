@@ -46,8 +46,8 @@ def execute(a):
             python=platform.python_version(),
             machine=platform.machine(),
             home=str(s.ROOT),
-            datasets=len(s.listing("dataset")),
-            runs=len(s.listing("run")),
+            datasets=s.count("dataset"),
+            runs=s.count("run"),
         )
     if cmd == "sources" or (cmd == "data" and action == "search"):
         return {

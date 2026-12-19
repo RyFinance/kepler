@@ -1,0 +1,3 @@
+# NASA HEASARC TESS target lists. One HTTPS URL per line, newest program first.
+https://heasarc.gsfc.nasa.gov/docs/tess/data/approved-programs/cycle9/G09004.txt
+https://heasarc.gsfc.nasa.gov/docs/tess/data/approved-programs/cycle8/G08009.txt

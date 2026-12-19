@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import time
 
 import numpy as np
 import pyqtgraph as pg
@@ -39,7 +40,7 @@ QTabBar::tab:selected{color:#75d5be;border-bottom:1px solid #75d5be}
 QStatusBar {background:#171e26;color:#93acb9}
 QSlider::groove:horizontal{height:3px;background:#364451}
 QSlider::handle:horizontal{background:#71d4ba;width:9px;margin:-5px 0}
-QPushButton#nav {border:0;background:transparent;color:#b9c9d9;padding:9px 17px;font-weight:600}
+QPushButton#nav {border:0;background:transparent;color:#b9c9d9;padding:9px 10px;font-weight:600}
 QPushButton#nav:hover {background:#212e3b}
 QPushButton#nav:checked {color:#89efcf;background:#193430;border-bottom:2px solid #78d8bd}
 QLabel#title {font-size:21px;font-weight:600;color:#eff5fc}
@@ -206,6 +207,8 @@ class Workstation(W.QMainWindow):
             ("3D Atlas", "⌘2"),
             ("Discovery", "⌘3"),
             ("Autonomy", "⌘4"),
+            ("Reports", "⌘5"),
+            ("Instances", "⌘6"),
             ("Guide", "⌘/"),
         ]:
             b = btn(name, lambda key=name: self.navigate(key))
@@ -351,6 +354,8 @@ class Workstation(W.QMainWindow):
         self.action("3D Atlas", "Ctrl+2", self.universe)
         self.action("Discovery", "Ctrl+3", self.discovery)
         self.action("Autonomy", "Ctrl+4", lambda: self.navigate("Autonomy"))
+        self.action("Reports", "Ctrl+5", lambda: self.navigate("Reports"))
+        self.action("Instances", "Ctrl+6", lambda: self.navigate("Instances"))
         self.action("Settings", "Ctrl+,", self.preferences)
         self.action("Reset research layout", "", self.reset_layout)
         self.action("Solar System and Milky Way", "Ctrl+U", self.universe)
@@ -404,6 +409,15 @@ class Workstation(W.QMainWindow):
         )
         if getattr(self, "last_running", 0) and not running:
             self.refresh()
+        now = time.monotonic()
+        if now - getattr(self, "_instances_checked", 0) >= 30:
+            self._instances_checked = now
+            try:
+                from . import instances
+
+                instances.ensure_running()
+            except Exception:
+                pass
             self.log("Discovery updated. Open Discovery to review the results.")
         self.last_running = running
 
@@ -429,6 +443,14 @@ class Workstation(W.QMainWindow):
         if name not in self.sections:
             if name == "3D Atlas":
                 page = self.scale_explorer = Universe(self)
+            elif name == "Instances":
+                from .instance_page import Instances
+
+                page = Instances(self)
+            elif name == "Reports":
+                from .survey_reports import page as report_page
+
+                page = report_page()
             elif name == "Autonomy":
                 from .observatory import Observatory
 
@@ -536,7 +558,7 @@ class Workstation(W.QMainWindow):
     def catalogue(self, selected=None):
         self.targets.blockSignals(True)
         self.targets.clear()
-        data = {a["key"]: a for a in reversed(s.listing("dataset"))}
+        data = s.dataset_headers()
         for key, name in {**s.NAMES, **{k: a["name"] for k, a in data.items()}}.items():
             a = item(
                 self.targets,
@@ -562,15 +584,17 @@ class Workstation(W.QMainWindow):
         )
 
     def refresh(self):
-        self.history.clear()
-        for m in s.listing("run"):
-            title = m["summary"].get("model", m["engine"].title())
-            item(
-                self.history,
-                m["name"] + "\n" + title + "  ·  " + m["started"][11:16],
-                m["id"],
-                m["id"] + " UTC",
+        headers = s.run_headers(getattr(self, "_history_row", 0))
+        if not headers:
+            return
+        for index, (_, rid, name, engine, model, started) in enumerate(headers):
+            entry = W.QListWidgetItem(
+                f"{name}\n{model or engine.title()}  ·  {started[11:16]}"
             )
+            entry.setData(Qt.UserRole, rid)
+            entry.setToolTip(rid + " UTC")
+            self.history.insertItem(index, entry)
+        self._history_row = headers[0][0]
 
     def select(self, a):
         if not a:
@@ -582,7 +606,7 @@ class Workstation(W.QMainWindow):
         self.target.setText(a.text()[4:])
         self.play.setText("▶")
         self.k = a.data(Qt.UserRole)
-        self.ds = next((i for i in s.listing("dataset") if i["key"] == self.k), None)
+        self.ds = s.cached_dataset(self.k)
         role = (
             self.ds["files"][0]["role"]
             if self.ds
@@ -636,11 +660,8 @@ class Workstation(W.QMainWindow):
         )
         self.properties.layout().addStretch()
         self.msg.setText("LOCAL  /  " + ("Cached" if self.ds else "Acquisition needed"))
-        prior = [
-            m for m in s.listing("run") if self.ds and m["dataset"] == self.ds["id"]
-        ]
-        if prior:
-            self.open_run(prior[0]["id"])
+        if self.ds and (prior := s.latest_run(self.ds["id"])):
+            self.open_run(prior)
 
     def set_methods(self, role, selected=None):
         self.engine.blockSignals(True)
@@ -1479,7 +1500,34 @@ def app():
 
 
 def start(page=None):
-    a = app()
-    w = Workstation(page)
-    w.show()
-    return a.exec()
+    from . import instances
+
+    with instances.lock("desktop") as primary:
+        request = s.ROOT / "desktop-activate"
+        if not primary:
+            request.write_text(page or "Instances")
+            return 0
+        a = app()
+        w = Workstation(page)
+
+        def activate():
+            try:
+                section = request.read_text()
+                request.unlink()
+            except FileNotFoundError:
+                return
+            if section in w.nav:
+                w.navigate(section)
+            if w.isMinimized():
+                w.showNormal()
+            w.show()
+            w.raise_()
+            w.activateWindow()
+
+        timer = QTimer(w)
+        timer.timeout.connect(activate)
+        timer.start(600)
+        w.show()
+        activate()
+        instances.ensure_running()
+        return a.exec()

@@ -7,7 +7,9 @@ from scipy.stats import median_abs_deviation, skew
 
 
 def photometry(path):
-    if path.read_bytes()[:6] == b"SIMPLE":
+    with path.open("rb") as stream:
+        is_fits = stream.read(6) == b"SIMPLE"
+    if is_fits:
         with fits.open(path) as h:
             z = h[1].header
             a = h[1].data
@@ -27,6 +29,10 @@ def photometry(path):
                     "DATA_REL",
                     "QUARTER",
                     "SECTOR",
+                    "TICID",
+                    "RADIUS",
+                    "CAMERA",
+                    "CCD",
                 ]
             }
             meta["crowdsap"] = z.get("CROWDSAP")

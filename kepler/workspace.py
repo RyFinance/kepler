@@ -139,7 +139,7 @@ class Guide(W.QScrollArea):
 
     def refresh(self):
         self.counts.setText(
-            f"{len(s.listing('dataset'))} datasets    /    {len(s.listing('run'))} runs"
+            f"{s.count('dataset')} datasets    /    {s.count('run')} runs"
         )
 
 
@@ -278,11 +278,11 @@ class Commands(W.QDialog):
             host.find.clear()
             host.open_run(rid)
 
-        for m in s.listing("run"):
+        for _, rid, name, engine, _, _ in s.run_headers():
             self.entries.append(
                 (
-                    f"{m['engine'].title()}    /    {m['name']}    ·    {m['id']}",
-                    lambda rid=m["id"]: run(rid),
+                    f"{engine.title()}    /    {name}    ·    {rid}",
+                    lambda rid=rid: run(rid),
                 )
             )
         self.search.textChanged.connect(self.filter)

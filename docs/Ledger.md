@@ -27,3 +27,10 @@
 | Desktop and reports | Local arm64 launcher opened. Research, 3D Atlas, Discovery and Guide share a window. Tested workspace shortcuts, settings persistence, draft parameters and review filters. Qt rendered data views. Desktop-run reconstruction and CLI result agree. Seven exported records verified across numerical formats, both shapes across four mesh formats. | Checkout-dependent unsigned launcher. No notarized installer, bundled Python, Windows support, Parquet, full accessibility audit or journal-ready manuscript generation. Docks save named layouts. Engine views are contextual. No built-in layout library. |
 
 The 36 offline tests are software and numerical checks. They do not establish scientific validity across the target population. See [development results](../benchmarks/README.md). Optional language-model integration and automated reporting to external organizations are absent.
+
+
+## Unattended TESS review
+
+The reports timer separates archive acquisition from bounded local analysis. It retains each period fit, source hashes, comparison sector, fixed-time result and caution list in SQLite. The split is chosen by sector spacing before comparing box scores. Reusing a sector examined in other searches limits statistical independence. The score is not a search-wide false alarm probability. A weak result in a later sector can also reflect timing drift.
+
+Tests inject transits and smooth variability, exclude the fitted sectors from follow-up, exercise simulated low storage and manual pause, and check that repeated detections need different sectors. The faint image pass uses a two scaled-MAD threshold in the combined stack and proper-motion-adjusted Gaia positions. A match is only a location to inspect. Repeat imaging, source identification, systematics and astrophysical classification remain separate questions.

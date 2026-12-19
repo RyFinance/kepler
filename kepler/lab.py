@@ -191,10 +191,15 @@ def run(engine, key, params=None, question="", stage="exploratory", run_id=None)
 def load(rid):
     meta = s.get(rid, "run")
     path = s.ROOT / (rid + ".json.gz")
-    if s.sha(path) != meta["sha256"]:
-        raise ValueError("Evidence has changed")
-    with gzip.open(path) as f:
-        return json.load(f)
+    try:
+        if s.sha(path) != meta["sha256"]:
+            raise ValueError("Evidence has changed")
+        with gzip.open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        from .retention import restore
+
+        return restore(meta)
 
 
 def create(config):
@@ -207,9 +212,7 @@ def create(config):
     for job in jobs:
         if set(job) - {"engine", "key", "params", "question", "stage"}:
             raise ValueError("Unknown task fields")
-        ds = next(
-            (d for d in s.listing("dataset") if job["key"] in (d["key"], d["id"])), None
-        )
+        ds = s.cached_dataset(job["key"])
         if not ds:
             raise ValueError("Download before scheduling: " + job["key"])
         job["key"] = ds["id"]

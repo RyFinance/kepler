@@ -40,6 +40,12 @@ def peaks(frames):
     return positions, image
 
 
+class CatalogUnavailable(Exception):
+    def __init__(self, image, error):
+        super().__init__(str(error))
+        self.image = image
+
+
 def inspect(ds, temporary=None):
     url = ds["files"][0]["source"]
     if not url.startswith(
@@ -49,7 +55,7 @@ def inspect(ds, temporary=None):
     url = url.removesuffix("_lc.fits") + "_tp.fits"
     rec = next((r for r in s.listing("survey-pixels") if r["source"] == url), None)
     if not rec and temporary is not None:
-        s.fetch(url, temporary)
+        s.fetch(url, temporary, limit=128 * 1024**2)
         s.validate_fits(temporary)
         rec = dict(source=url, sha256=s.sha(temporary), retained=False)
         path = temporary
@@ -69,21 +75,50 @@ def inspect(ds, temporary=None):
         pos, image = peaks(data["FLUX"][good[:: max(len(good) // 300, 1)]])
         w = WCS(hd["APERTURE"].header).celestial
         epoch = Time(header["DATE-OBS"]).jyear
+    prepared = dict(
+        positions=pos,
+        stack=np.nan_to_num(image).tolist(),
+        pixels=rec,
+        epoch=epoch,
+        wcs=w.to_header().tostring(),
+    )
+    return match_catalog(prepared)
+
+
+def match_catalog(prepared):
+    """Retry a catalog query using the measured positions and WCS alone."""
+    w = WCS(fits.Header.fromstring(prepared["wcs"])).celestial
+    pos = prepared["positions"]
+    image = np.asarray(prepared["stack"])
+    epoch = prepared["epoch"]
     ra, dec = w.wcs.crval
     radius = float(np.hypot(*image.shape) * max(abs(w.wcs.cdelt)))
     query = f"SELECT source_id,ra,dec,pmra,pmdec FROM gaiadr3.gaia_source WHERE 1=CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra},{dec},{radius}))"
-    ref, text = snapshot(
-        s.query(
-            "https://gea.esac.esa.int/tap-server/tap/sync",
-            REQUEST="doQuery",
-            LANG="ADQL",
-            FORMAT="csv",
-            QUERY=query,
+    try:
+        ref, text = snapshot(
+            s.query(
+                "https://gea.esac.esa.int/tap-server/tap/sync",
+                REQUEST="doQuery",
+                LANG="ADQL",
+                FORMAT="csv",
+                QUERY=query,
+            )
         )
+        rows = list(csv.DictReader(text.splitlines()))
+        if not rows or len(rows) >= 2000:
+            raise ValueError("Missing or possibly truncated Gaia comparison")
+    except (OSError, ValueError, csv.Error) as exc:
+        raise CatalogUnavailable(prepared, exc) from exc
+    found = match_positions(w, pos, epoch, rows)
+    return dict(
+        peaks=found,
+        stack=np.nan_to_num(image).tolist(),
+        pixels=prepared["pixels"],
+        gaia=ref,
     )
-    rows = list(csv.DictReader(text.splitlines()))
-    if not rows or len(rows) >= 2000:
-        raise ValueError("Missing or possibly truncated Gaia comparison")
+
+
+def match_positions(w, pos, epoch, rows):
     coords = []
     for star in rows:
         d = float(star["dec"])
@@ -112,4 +147,84 @@ def inspect(ds, temporary=None):
                 unmatched=bool(sep[k] > 1.5),
             )
         )
-    return dict(peaks=found, stack=np.nan_to_num(image).tolist(), pixels=rec, gaia=ref)
+    return found
+
+
+def faint_peaks(tic, sector, image):
+    """Search a combined stack at lower contrast. Require a separate sector before review."""
+    ds = s.cached_dataset(f"tic-{tic}-s{sector}")
+    if not ds:
+        raise ValueError("Missing light curve")
+    stack = np.array(image["stack"], dtype=float)
+    rec = ds["files"][0]
+    with fits.open(s.blob(rec)) as hd:
+        header = hd[0].header
+        aperture = hd["APERTURE"]
+        if (header["TICID"], header["SECTOR"], aperture.data.shape) != (
+            tic,
+            sector,
+            stack.shape,
+        ):
+            raise ValueError("Field identity or geometry mismatch")
+        w = WCS(aperture.header).celestial
+        epoch = Time(header["DATE-OBS"]).jyear
+    for p in image["peaks"]:
+        pixel = w.all_world2pix([[p["ra"], p["dec"]]], 0)[0]
+        if not np.linalg.norm(pixel - [p["x"], p["y"]]) < 0.05:
+            raise ValueError("Aperture and image coordinates disagree")
+    rows = list(csv.DictReader(s.blob(image["gaia"]).read_text().splitlines()))
+    if not rows or len(rows) >= 2000:
+        raise ValueError("Incomplete Gaia catalog")
+    bg = np.median(stack)
+    scale = max(1e-6, 1.4826 * np.median(abs(stack - bg)))
+    pos = []
+    contrasts = []
+    for y, x in zip(
+        *np.where((stack == maximum_filter(stack, 3)) & (stack > bg + 2 * scale))
+    ):
+        if not (0 < x < stack.shape[1] - 1 and 0 < y < stack.shape[0] - 1):
+            continue
+        cut = (stack[y - 1 : y + 2, x - 1 : x + 2] - bg).clip(0)
+        if cut.max() > 0.88 * cut.sum():
+            continue
+        dy, dx = np.indices(cut.shape) - 1
+        pos.append([x + (dx * cut).sum() / cut.sum(), y + (dy * cut).sum() / cut.sum()])
+        contrasts.append(float((stack[y, x] - bg) / scale))
+    found = match_positions(w, pos, epoch, rows)
+    return dict(
+        light_curve=rec["sha256"],
+        gaia=image["gaia"]["sha256"],
+        pixels=image["pixels"]["sha256"],
+        peaks=[dict(p, contrast=z) for p, z in zip(found, contrasts) if p["unmatched"]],
+    )
+
+
+def probe(tic, sector, stack, ra, dec):
+    """Project a fixed sky position into a cached image. Contrast is descriptive only."""
+    ds = s.cached_dataset(f"tic-{tic}-s{sector}")
+    if not ds or stack is None:
+        raise ValueError("Missing cached aperture or field stack")
+    image = np.asarray(stack)
+    with fits.open(s.blob(ds["files"][0])) as hd:
+        header = hd[0].header
+        aperture = hd["APERTURE"]
+        if (header["TICID"], header["SECTOR"], aperture.data.shape) != (
+            tic,
+            sector,
+            image.shape,
+        ):
+            raise ValueError("Field identity or geometry mismatch")
+        x, y = WCS(aperture.header).celestial.all_world2pix([[ra, dec]], 0)[0]
+    if not (-0.5 <= x < image.shape[1] - 0.5 and -0.5 <= y < image.shape[0] - 0.5):
+        return dict(inside=False)
+    i, j = int(y + 0.5), int(x + 0.5)
+    bg = np.median(image)
+    mad = 1.4826 * np.median(abs(image - bg))
+    local = image[max(0, i - 1) : i + 2, max(0, j - 1) : j + 2]
+    return dict(
+        inside=True,
+        x=float(x),
+        y=float(y),
+        local_maximum=bool(local.size == 9 and image[i, j] == local.max()),
+        contrast=float((image[i, j] - bg) / mad) if mad > 0 else None,
+    )

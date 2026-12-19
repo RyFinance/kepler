@@ -2,12 +2,14 @@
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtWidgets as W
 from PySide6.QtCore import QProcess, QTimer
+from PySide6.QtGui import QBrush
 
 from . import autonomy, local_models
 from .desktop import btn, combo, hint, label, panel, plot, row, scroll
@@ -39,7 +41,7 @@ class Models(W.QDialog):
         layout.addWidget(label("Local model connections", "title"))
         layout.addWidget(
             hint(
-                "Use a local OpenAI-compatible server. The scanner runs without AI. Only Review sends measurements to the selected service. Vision also receives a folded plot. Advice cannot change the search."
+                "Choose a local server or the installed MiniCPM MLX model. Review uses saved evidence on this Mac. Vision includes a folded plot. Suggestions never change a scientific result."
             )
         )
         layout.addWidget(row(self.role, label("127.0.0.1"), self.port, self.check))
@@ -101,6 +103,9 @@ class Observatory(W.QWidget):
         super().__init__()
         self.host = host
         self.items = []
+        self.version = None
+        self.loaded_at = 0.0
+        self.shown = None
         self.summary = label("", "value")
         self.message = label("", "muted")
         self.progress = W.QProgressBar()
@@ -199,7 +204,7 @@ class Observatory(W.QWidget):
         layout.addWidget(
             hint(
                 ("Automatic restart  ·  " if scheduled else "Manual restart  ·  ")
-                + "Continuous  ·  Background search  ·  Rests at 25% battery  ·  TESS G09004  ·  All target fields  ·  Unknown distances last"
+                + "Continuous  ·  Background search  ·  Rests at 25% battery  ·  TESS light curves and image fields  ·  See Reports for follow-up"
             )
         )
         self.poll = QTimer(self)
@@ -237,7 +242,7 @@ class Observatory(W.QWidget):
     def refresh(self, force=False):
         if not force and not self.isVisible():
             return
-        st = autonomy.status(True)
+        st = autonomy.overview()
         busy = st["active"]
         enabled = st["enabled"]
         state = (
@@ -245,7 +250,13 @@ class Observatory(W.QWidget):
             if enabled
             else ("Pausing" if busy else "Paused")
         )
-        total = len(st["entries"])
+        if enabled and not busy and st["download_rest"]:
+            state = (
+                "Storage limit"
+                if st["message"].startswith("Storage limit")
+                else "Cached review only"
+            )
+        total = sum(st["counts"].values())
         done = st["counts"].get("done", 0)
         self.summary.setText(
             f"{state}   ·   {done} / {total} complete   ·   {st['review']} for planet review"
@@ -255,26 +266,61 @@ class Observatory(W.QWidget):
         self.go.setEnabled(not busy)
         self.go.setText("Scan now" if enabled else "Resume")
         self.stop.setEnabled(enabled)
-        self.retry.setVisible(bool(st["counts"].get("error")))
+        self.retry.setVisible(bool(st["counts"].get("error") or st["field_failures"]))
         self.message.setText(st["message"][:140])
-        count = sum("image" in x["result"] for x in st["entries"])
-        misses = sum(x["result"].get("unmatched", 0) for x in st["entries"])
         self.fields.setText(
-            f"Star fields   {count} / {total}   ·   {misses} unmatched   ·   "
-            + autonomy.get("field_status", "Waiting for pixel worker")
+            f"Star fields   {st['images']} / {total}   ·   {st['unmatched']} unmatched   ·   "
+            + st["field_status"]
+            + (
+                f"   ·   {st['field_failures']} need retry"
+                if st["field_failures"]
+                else ""
+            )
         )
-        latest = autonomy.get("latest-alert", "")
+        latest = st["latest_alert"]
         self.notice.setVisible(bool(latest))
         self.notice.setText("Latest lead   ·   " + latest)
-        if force or st["entries"] != self.items:
-            self.items = st["entries"]
+        now = time.monotonic()
+        due = (
+            force
+            or (st["version"] != self.version and now - self.loaded_at >= 20)
+            or now - self.loaded_at >= 60
+        )
+        if not due:
+            return
+        self.version = st["version"]
+        self.loaded_at = now
+        entries = autonomy.status(True)["entries"]
+        if force or entries != self.items:
+            self.items = entries
             self.filter()
+
+    def cells(self, t):
+        r = t["result"]
+        stage = (
+            "Review"
+            if r.get("review")
+            else "Catalog"
+            if r.get("matches")
+            else "Filtered"
+            if r.get("reasons")
+            else "—"
+        )
+        if r.get("unmatched"):
+            stage += " • field"
+        return [
+            t["sector"],
+            t["tic"],
+            f"{t['pc']:.2f}" if t["pc"] else "—",
+            t["state"].title(),
+            f"{r['period']:.5f}" if "period" in r else "—",
+            f"{r['score']:.1f}" if "score" in r else "—",
+            stage,
+        ]
 
     def filter(self):
         seq = self.selected().get("seq") if hasattr(self, "visible") else None
         self.visible = []
-        self.table.blockSignals(True)
-        self.table.setRowCount(0)
         for t in self.items:
             r = t["result"]
             if (
@@ -284,35 +330,40 @@ class Observatory(W.QWidget):
                     r.get("review"),
                     r.get("unmatched"),
                     r.get("bursts"),
-                    t["error"],
+                    t["error"] or r.get("pixel_error"),
                 ][self.mode.currentIndex()]
             ):
                 continue
-            idx = len(self.visible)
             self.visible.append(t)
-            self.table.insertRow(idx)
-            stage = (
-                "Review"
-                if r.get("review")
-                else "Catalog"
-                if r.get("matches")
-                else "Filtered"
-                if r.get("reasons")
-                else "—"
-            )
-            if r.get("unmatched"):
-                stage += " • field"
-            for j, v in enumerate(
-                [
-                    t["sector"],
-                    t["tic"],
-                    f"{t['pc']:.2f}" if t["pc"] else "—",
-                    t["state"].title(),
-                    f"{r['period']:.5f}" if "period" in r else "—",
-                    f"{r['score']:.1f}" if "score" in r else "—",
-                    stage,
-                ]
-            ):
+        keys = [t["seq"] for t in self.visible]
+        if self.shown == keys:
+            for idx, t in enumerate(self.visible):
+                r = t["result"]
+                color = (
+                    pg.mkColor("#74d5bc")
+                    if r.get("review") or r.get("unmatched")
+                    else None
+                )
+                for j, v in enumerate(self.cells(t)):
+                    item = self.table.item(idx, j)
+                    if item is None:
+                        item = W.QTableWidgetItem(str(v))
+                        self.table.setItem(idx, j, item)
+                    elif item.text() != str(v):
+                        item.setText(str(v))
+                    if color is not None:
+                        item.setForeground(color)
+                    elif item.foreground().color() == pg.mkColor("#74d5bc"):
+                        item.setForeground(QBrush())
+            self.detail()
+            return
+        self.shown = keys
+        self.table.blockSignals(True)
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(self.visible))
+        for idx, t in enumerate(self.visible):
+            r = t["result"]
+            for j, v in enumerate(self.cells(t)):
                 item = W.QTableWidgetItem(str(v))
                 if r.get("review") or r.get("unmatched"):
                     item.setForeground(pg.mkColor("#74d5bc"))

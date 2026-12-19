@@ -1,4 +1,4 @@
-"""Local, resumable TESS survey. One writer, resource checks, no automatic publication."""
+"""Local, resumable TESS survey. Atomic claims, resource checks, no automatic publication."""
 
 import fcntl
 import json
@@ -7,23 +7,35 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager
 
 import numpy as np
 
-from . import lab, survey
+from . import lab, runway, survey
 from . import store as s
 
 GIB = 1024**3
 
 
+_schemas = set()
+
+
 def db():
     c = s.db()
-    c.executescript("""
+    path = str(s.ROOT)
+    if path not in _schemas:
+        c.executescript("""
     CREATE TABLE IF NOT EXISTS auto_settings(key TEXT PRIMARY KEY,value TEXT);
     CREATE TABLE IF NOT EXISTS auto_queue(seq INTEGER PRIMARY KEY,sector INTEGER,tic INTEGER,target TEXT,state TEXT DEFAULT 'waiting',tries INTEGER DEFAULT 0,result TEXT DEFAULT '{}',error TEXT,attempted TEXT,UNIQUE(sector,tic));
+    CREATE INDEX IF NOT EXISTS queue_by_state_tic ON auto_queue(state,tic,sector);
     """)
+        # Older maintenance tools stored this text field as an empty SQL string.
+        c.execute("""UPDATE auto_settings SET value='""'
+                         WHERE key='download_rest' AND value=''""")
+        c.commit()
+        _schemas.add(path)
     return c
 
 
@@ -71,9 +83,17 @@ def enqueue(plan):
     )
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        if c.execute("SELECT 1 FROM auto_queue WHERE sector=?", (n,)).fetchone():
+        seen = {
+            tic
+            for (tic,) in c.execute("SELECT tic FROM auto_queue WHERE sector=?", (n,))
+        }
+        ordered = [target for target in ordered if target["tic"] not in seen]
+        if not ordered:
             return 0
-        c.execute("INSERT INTO auto_settings VALUES(?,?)", (f"plan-{n}", s.dumps(plan)))
+        c.execute(
+            "INSERT INTO auto_settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (f"plan-{n}", s.dumps(plan)),
+        )
         for t in ordered:
             c.execute(
                 "INSERT INTO auto_queue(sector,tic,target) VALUES(?,?,?)",
@@ -83,20 +103,31 @@ def enqueue(plan):
 
 
 def refresh():
-    rec, text = survey.snapshot(survey.PROGRAM)
     with db() as c:
-        seen = {r[0] for r in c.execute("SELECT DISTINCT sector FROM auto_queue")}
-    for n, ids in sorted(survey.sectors(text).items(), reverse=True):
-        if n in seen:
-            continue
-        note(f"Checking S{n} for published light curves")
+        seen = {}
+        for sector, tic in c.execute("SELECT sector,tic FROM auto_queue"):
+            seen.setdefault(sector, set()).add(tic)
+    issues = []
+    for url in survey.source_urls():
         try:
-            plan = survey.plan(n, ids, rec)
+            rec, text = survey.snapshot(url)
+            sectors = survey.sectors(text)
         except Exception as exc:
-            note(f"S{n} unavailable. {str(exc)[:150]}")
+            issues.append(str(exc)[:120])
             continue
-        enqueue(plan)
-        return True
+        for n, ids in sorted(sectors.items(), reverse=True):
+            remaining = ids - seen.get(n, set())
+            if not remaining:
+                continue
+            try:
+                plan = survey.plan(n, remaining, rec)
+            except Exception as exc:
+                issues.append(f"S{n}: {str(exc)[:110]}")
+                continue
+            if enqueue(plan):
+                return True
+    detail = f" Latest release check: {issues[0]}" if issues else ""
+    note("Waiting for published TESS products. Rechecking every six hours." + detail)
     return False
 
 
@@ -207,15 +238,87 @@ def process(n, target, result, save):
 
 
 def usage():
-    return sum(p.stat().st_size for p in s.ROOT.iterdir() if p.is_file())
+    from .compact import size
+
+    total = 0
+    with os.scandir(s.ROOT) as entries:
+        for entry in entries:
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    total += size(entry.stat(follow_symlinks=False))
+            except FileNotFoundError:
+                # Downloads and output files are committed with atomic renames.
+                continue
+    return total
+
+
+def storage_status():
+    """Headroom after preserving the system reserve and room for a pixel file."""
+    free = shutil.disk_usage(s.ROOT).free
+    reserve = max(2, float(get("reserve_gib", 10)))
+    disk = free - reserve * GIB - 128 * 1024**2
+    budget = get("growth_limit_gib", 3.5) * GIB - (usage() - get("baseline", 0))
+    # Keep room for local review results and reports. Resume at a higher
+    # watermark so a temporary download cannot repeatedly flip the mode.
+    margin = (384 if get("download_rest") else 256) * GIB / 1024
+    reason = ""
+    if disk < margin:
+        reason = "low free space"
+    elif budget < min(margin, 64 * GIB / 1024):
+        reason = "survey storage budget"
+    return dict(
+        reserve_gib=reserve,
+        disk_headroom_gib=round(disk / GIB, 3),
+        growth_headroom_gib=round(budget / GIB, 3),
+        storage_limit=disk < 0 or budget <= 0,
+        download_wait=reason,
+    )
 
 
 def storage_limit():
-    # Reserve room for the next light curve and temporary pixel download.
-    return (
-        shutil.disk_usage(s.ROOT).free < 10 * GIB + 128 * 1024**2
-        or usage() - get("baseline", 0) >= 3.5 * GIB
+    return storage_status()["storage_limit"]
+
+
+def notify(message):
+    if sys.platform != "darwin":
+        return
+    # Pass the message as data, never as AppleScript source.
+    subprocess.run(
+        [
+            "/usr/bin/osascript",
+            "-e",
+            "on run argv",
+            "-e",
+            'display notification (item 1 of argv) with title "Kepler" sound name "Glass"',
+            "-e",
+            "end run",
+            message,
+        ],
+        timeout=5,
+        check=True,
     )
+
+
+def rest_downloads():
+    state = storage_status()
+    reason = state["download_wait"]
+    prior = get("download_rest", "")
+    if reason:
+        mode = "Storage limit" if state["storage_limit"] else "Cached review only"
+        message = f"{mode} · {reason}. Downloads retry automatically."
+        if reason != prior or get("message") != message:
+            note(message)
+        if reason != prior:
+            put(download_rest=reason)
+            try:
+                notify(message)
+            except (OSError, subprocess.SubprocessError):
+                put(storage_notification_failed=True)
+        return True
+    if prior:
+        put(download_rest="")
+        note("Storage available · restarting survey downloads")
+    return False
 
 
 def status(full=False):
@@ -250,19 +353,74 @@ def status(full=False):
     )
 
 
+_read = threading.local()
+
+
+def reader():
+    key = (os.getpid(), str(s.ROOT))
+    if getattr(_read, "key", None) != key:
+        _read.key, _read.conn = key, db()
+    return _read.conn
+
+
+def overview():
+    c = reader()
+    counts = dict(c.execute("SELECT state,count(*) FROM auto_queue GROUP BY state"))
+    reviewed = c.execute(
+        "SELECT count(*) FROM auto_queue WHERE json_extract(result,'$.review')=1"
+    ).fetchone()[0]
+    images, unmatched, failures, version = c.execute("""
+        SELECT count(json_extract(result,'$.image')),
+               coalesce(sum(json_extract(result,'$.unmatched')),0),
+               count(CASE WHEN json_extract(result,'$.pixel_attempts')>=3 AND json_extract(result,'$.pixel_error') IS NOT NULL THEN 1 END),
+               coalesce(max(attempted),0) || ':' ||
+               coalesce(sum(length(result)),0) || ':' ||
+               coalesce(sum(length(coalesce(error,''))),0)
+        FROM auto_queue
+    """).fetchone()
+    settings = dict(
+        c.execute(
+            "SELECT key,value FROM auto_settings WHERE key IN ('enabled','message','updated','field_status','download_rest','latest-alert')"
+        )
+    )
+    return dict(
+        enabled=json.loads(settings.get("enabled", "false")),
+        active=active(),
+        counts=counts,
+        review=reviewed,
+        message=json.loads(settings["message"]) if "message" in settings else "Ready",
+        updated=json.loads(settings["updated"]) if "updated" in settings else "",
+        field_status=json.loads(
+            settings.get("field_status", '"Waiting for pixel worker"')
+        ),
+        download_rest=json.loads(settings.get("download_rest", '""')),
+        latest_alert=json.loads(settings.get("latest-alert", '""')),
+        field_failures=failures,
+        images=images,
+        unmatched=unmatched,
+        version=(tuple(sorted(counts.items())), version),
+    )
+
+
 def pace():
     if sys.platform != "darwin":
         return 3, None
 
     def read(*args):
-        return subprocess.check_output(args, text=True, timeout=4)
+        try:
+            return subprocess.check_output(args, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return ""
 
     power = read("/usr/bin/pmset", "-g", "batt")
     battery = "Battery Power" in power
     level = re.search(r"(\d+)%", power)
     if battery and (not level or int(level[1]) <= 25):
         return 0, "low battery"
-    if int(read("/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level")) > 1:
+    pressure = read(
+        "/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"
+    ).strip()
+    if pressure.isdigit() and int(pressure) > 1:
         return 0, "memory pressure"
     thermal = read("/usr/bin/pmset", "-g", "therm")
     if any(
@@ -288,19 +446,102 @@ def alert(seq, sector, target, result):
             continue
         text = f"{name} · TIC {int(target['tic'])} · S{int(sector)}. Open Kepler Autonomy to review."
         put(**{token: text, "latest-alert": text})
-        if sys.platform == "darwin":
-            try:
-                subprocess.run(
-                    [
-                        "/usr/bin/osascript",
-                        "-e",
-                        f'display notification "{text}" with title "Kepler · Review needed" sound name "Glass"',
-                    ],
-                    timeout=5,
-                    check=True,
-                )
-            except (OSError, subprocess.SubprocessError):
-                put(**{token + "-failed": True})
+        try:
+            notify(text)
+        except (OSError, subprocess.SubprocessError):
+            put(**{token + "-failed": True})
+
+
+def claim():
+    """Atomically reserve the next waiting row for one scanner process."""
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute(
+            "SELECT seq,sector,target,result,tries FROM auto_queue WHERE state IN ('waiting','retry') ORDER BY coalesce(json_extract(target,'$.priority'),0) DESC,tries,seq LIMIT 1"
+        ).fetchone()
+        if row and not runway.reserve(c, time.time()):
+            return None
+        if row:
+            c.execute(
+                "UPDATE auto_queue SET state='running',attempted=?,error=NULL WHERE seq=?",
+                (s.now(), row[0]),
+            )
+        return row
+
+
+def scan_row(row):
+    i, n, t, raw, tries = row
+    target = json.loads(t)
+    result = json.loads(raw)
+    msg = f"S{n} · TIC {target['tic']} · " + (
+        f"{target['pc']:.2f} pc" if target["pc"] else "distance unknown"
+    )
+    note("Scanning " + msg)
+
+    def checkpoint():
+        with db() as c:
+            c.execute(
+                "UPDATE auto_queue SET result=? WHERE seq=? AND state='running'",
+                (s.dumps(result), i),
+            )
+
+    try:
+        complete = process(n, target, result, checkpoint)
+        state = "done" if complete else "waiting"
+        error = None
+    except Exception as e:
+        tries += 1
+        state = "retry" if tries < 3 else "error"
+        error = f"{type(e).__name__} {str(e)[:200]}"
+    with db() as c:
+        c.execute(
+            "UPDATE auto_queue SET state=?,error=?,tries=?,result=? WHERE seq=? AND state='running'",
+            (state, error, tries, s.dumps(result), i),
+        )
+    note(f"{state.title()} · {msg}" + (f" · {error}" if error else ""))
+    if state == "waiting":
+        return state
+    alert(i, n, target, result)
+    return state
+
+
+def helper():
+    """Low-priority extra scanner; claims rows atomically beside the main tick."""
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    while get("enabled"):
+        try:
+            if wait := runway.interval(get("runway"), time.time()):
+                time.sleep(min(wait, 10))
+                continue
+            delay, reason = pace()
+            if reason:
+                time.sleep(20)
+                continue
+            if rest_downloads():
+                time.sleep(20)
+                continue
+            row = claim()
+            if not row:
+                time.sleep(5)
+                continue
+            state = scan_row(row)
+            if state == "waiting" or not get("enabled"):
+                time.sleep(2)
+                continue
+            time.sleep(delay)
+        except Exception as exc:
+            print(
+                time.strftime("%H:%M:%S"),
+                "scan helper error:",
+                type(exc).__name__,
+                str(exc)[:180],
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(5)
 
 
 def tick():
@@ -310,8 +551,16 @@ def tick():
         if get("baseline") is None:
             put(baseline=usage())
         with db() as c:
-            c.execute("UPDATE auto_queue SET state='waiting' WHERE state='running'")
-        while True:
+            # Recover rows abandoned by a crashed scanner, never a live helper.
+            c.execute(
+                """UPDATE auto_queue SET state='waiting' WHERE state='running'
+                AND (attempted IS NULL OR
+                     strftime('%s',attempted) < strftime('%s','now') - 300)"""
+            )
+        while get("enabled"):
+            if wait := runway.interval(get("runway"), time.time()):
+                time.sleep(min(wait, 10))
+                continue
             delay, reason = pace()
             if reason:
                 return note(
@@ -319,64 +568,21 @@ def tick():
                 )
             if not get("enabled"):
                 return
-            if storage_limit():
-                put(enabled=False)
-                return note(
-                    "Paused at storage limit. Check free space and survey growth."
-                )
-            with db() as c:
-                row = c.execute(
-                    "SELECT seq,sector,target,result,tries FROM auto_queue WHERE state IN ('waiting','retry') ORDER BY tries,seq LIMIT 1"
-                ).fetchone()
+            if rest_downloads():
+                return
+            row = claim()
             if not row:
+                if runway.interval(get("runway"), time.time()):
+                    continue
                 if time.time() >= get("refresh_after", 0):
                     put(refresh_after=time.time() + 21600)
                     if refresh():
+                        put(refresh_after=0)
                         continue
-                    note(
-                        "Waiting for new G09004 products. Rechecking every six hours. "
-                        + get("message", "")[:160]
-                        if "unavailable" in get("message", "")
-                        else "Waiting for new G09004 products. Rechecking every six hours."
-                    )
                 return
-            i, n, t, raw, tries = row
-            target = json.loads(t)
-            result = json.loads(raw)
-            msg = f"S{n} · TIC {target['tic']} · " + (
-                f"{target['pc']:.2f} pc" if target["pc"] else "distance unknown"
-            )
-            note("Scanning " + msg)
-            with db() as c:
-                c.execute(
-                    "UPDATE auto_queue SET state='running',attempted=?,error=NULL WHERE seq=?",
-                    (s.now(), i),
-                )
-
-            def checkpoint():
-                with db() as c:
-                    c.execute(
-                        "UPDATE auto_queue SET result=? WHERE seq=?",
-                        (s.dumps(result), i),
-                    )
-
-            try:
-                complete = process(n, target, result, checkpoint)
-                state = "done" if complete else "waiting"
-                error = None
-            except Exception as e:
-                tries += 1
-                state = "retry" if tries < 3 else "error"
-                error = f"{type(e).__name__} {str(e)[:200]}"
-            with db() as c:
-                c.execute(
-                    "UPDATE auto_queue SET state=?,error=?,tries=?,result=? WHERE seq=?",
-                    (state, error, tries, s.dumps(result), i),
-                )
-            note(f"{state.title()} · {msg}" + (f" · {error}" if error else ""))
+            state = scan_row(row)
             if state == "waiting":
                 return
-            alert(i, n, target, result)
             if not get("enabled"):
                 return
             time.sleep(delay)
@@ -397,6 +603,11 @@ def command(action, full=False):
                 c.execute(
                     "UPDATE auto_queue SET state='waiting',tries=0 WHERE state='error'"
                 )
+                c.execute("""UPDATE auto_queue
+                SET result=json_remove(result,'$.pixel_attempts','$.retry_at','$.pixel_error')
+                WHERE state='done' AND json_extract(result,'$.pixel_attempts')>=3
+                AND json_extract(result,'$.pixel_error') IS NOT NULL
+                AND json_type(result,'$.image') IS NULL""")
         put(enabled=True)
         if not active():
             env = dict(
@@ -414,6 +625,8 @@ def command(action, full=False):
                     stderr=log,
                     start_new_session=True,
                 )
+    elif action == "helper":
+        helper()
     elif action != "status":
-        raise ValueError("Use start, status, pause, resume, retry or tick")
+        raise ValueError("Use start, status, pause, resume, retry, tick or helper")
     return status(full)

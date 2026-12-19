@@ -8,6 +8,9 @@ from pathlib import Path
 
 FIELDS = "--fields" in sys.argv
 LABEL = "org.keplerresearch.fields" if FIELDS else "org.keplerresearch.survey"
+REPORTS = "--reports" in sys.argv
+if REPORTS:
+    LABEL = "org.keplerresearch.reports"
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN = f"gui/{os.getuid()}"
 PLIST = Path.home() / "Library" / "LaunchAgents" / (LABEL + ".plist")
@@ -40,10 +43,12 @@ def configure(action):
         job = dict(
             Label=LABEL,
             WorkingDirectory=str(ROOT),
-            ProgramArguments=[sys.executable, "-m", "kepler.field_worker"]
+            ProgramArguments=[sys.executable, "-m", "kepler.survey_reports"]
+            if REPORTS
+            else [sys.executable, "-m", "kepler.field_worker"]
             if FIELDS
             else [sys.executable, "-m", "kepler.cli", "auto", "tick"],
-            StartInterval=60,
+            StartInterval=300 if REPORTS else 60,
             RunAtLoad=True,
             ProcessType="Background",
             Nice=10,

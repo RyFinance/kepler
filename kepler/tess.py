@@ -4,6 +4,7 @@ import re
 
 from astropy.io import fits
 
+from . import compact
 from . import store as s
 
 
@@ -32,13 +33,16 @@ def download(key, refresh=False):
     cadence = "fast-lc" if fast else "lc"
     url = f"https://archive.stsci.edu/missions/tess/download_scripts/sector/tesscurl_sector_{sector}_{cadence}.sh"
     rec = next((r for r in s.listing("tess-index") if r["source"] == url), None)
-    if refresh or not rec:
+    if refresh or not rec or not (s.ROOT / rec["sha256"]).is_file():
         rec = s.acquire("index", url)
+        # A missing bulk index must never strand every target in that sector.
+        product(s.blob(rec).read_text(), tic, sector, fast)
         s.save(s.uid(), "tess-index", rec)
     order = product(s.blob(rec).read_text(), tic, sector, fast)
     lc = s.acquire("lc", order)
     head = fits.getheader(s.blob(lc))
     if head.get("TICID") != tic or head.get("SECTOR") != sector:
         raise ValueError("TESS observation header disagrees with request")
+    compact.on_download(lc)
     name = f"TIC {tic} · S{sector}" + (" · 20s" if fast else "")
     return s.register(key, name, [lc])

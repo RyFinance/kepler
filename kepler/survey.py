@@ -4,6 +4,7 @@ import csv
 import json
 import math
 import re
+from pathlib import Path
 
 from . import store as s
 
@@ -11,6 +12,18 @@ PROGRAM = (
     "https://heasarc.gsfc.nasa.gov/docs/tess/data/approved-programs/cycle9/G09004.txt"
 )
 TAP = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync"
+
+
+def source_urls():
+    custom = s.ROOT / "survey-sources.txt"
+    path = custom if custom.exists() else Path(__file__).with_name(custom.name)
+    return tuple(
+        dict.fromkeys(
+            line
+            for raw in path.read_text().splitlines()
+            if (line := raw.strip()).startswith("https://")
+        )
+    )
 
 
 def snapshot(url, kind="survey"):
@@ -108,7 +121,8 @@ def plan(number, ids, program):
             rf"tess\d{{13}}-s{number:04d}-(\d{{16}})-\d{{4}}-s_lc\.fits", text
         )
     }
-    if not ids.issubset(available):
+    ids = ids & available
+    if not ids:
         raise ValueError(f"Sector {number} products pending")
     dist, refs = distances(ids)
     if not dist:
