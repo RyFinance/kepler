@@ -5,10 +5,10 @@ from functools import lru_cache
 import numpy as np
 from astropy.io import fits
 from astropy.timeseries import BoxLeastSquares
-from scipy.ndimage import median_filter
 
 from . import autonomy, recurrence, stellar
 from . import store as s
+from .filters import median_filter
 
 
 def curve(tic, sector):
@@ -65,8 +65,46 @@ def variability(t, y, fit):
 
 @lru_cache(maxsize=4096)
 def detector(path):
+    # Fast path for the standard integer cards in a SPOC primary header.
+    # Nonstandard encodings always go through Astropy.
+    with path.open("rb") as stream:
+        data = stream.read(5760)
+    if data.startswith(b"SIMPLE  =") and len(data) == 5760:
+        found = {}
+        for i in range(0, len(data), 80):
+            key = data[i : i + 8]
+            if key == b"END     ":
+                if len(found) == 2:
+                    return found[b"CAMERA  "], found[b"CCD     "]
+                break
+            if key in (b"CAMERA  ", b"CCD     "):
+                raw = data[i + 10 : i + 30].strip()
+                if (
+                    key in found
+                    or data[i + 8 : i + 10] != b"= "
+                    or raw not in (b"1", b"2", b"3", b"4")
+                    or data[i + 30 : i + 32] != b" /"
+                ):
+                    break
+                found[key] = int(raw)
     header = fits.getheader(path)
     return header["CAMERA"], header["CCD"]
+
+
+@lru_cache(maxsize=12)
+def _comparison(path, stamp, tic, sector):
+    # Only reuse decoded immutable data after verifying the hash for this read.
+    t, y, _, meta = stellar.photometry(path)
+    if (meta["TICID"], meta["SECTOR"]) != (tic, sector):
+        raise ValueError("Observation identity mismatch")
+    t.flags.writeable = y.flags.writeable = False
+    return t, y
+
+
+@lru_cache(maxsize=16384)
+def _packed_detector(digest):
+    # Cache only immutable header metadata. A decoded path owns a full FITS copy.
+    return detector.__wrapped__(s.blob({"role": "lc", "sha256": digest}))
 
 
 def field_controls(tic, sector, fit, meta, limit):
@@ -80,14 +118,23 @@ def field_controls(tic, sector, fit, meta, limit):
         ).fetchall()
     records = []
     for (peer,) in peers:
-        ds = s.cached_dataset(f"tic-{peer}-s{sector}")
+        ds = s.cached_dataset(f"tic-{peer}-s{sector}", connection=autonomy.reader())
         if not ds:
             continue
         rec = ds["files"][0]
-        path = s.ROOT / rec["sha256"]
-        if not path.exists() or detector(path) != chip:
+        if not s.present(rec["sha256"]):
             continue
-        t, y, _, _ = curve(peer, sector)
+        # Decoded paths own a temporary full copy. Never pin these in the
+        # 4,096-entry detector cache, or in the per-process comparison cache.
+        path = s.ROOT / rec["sha256"]
+        if path.is_file():
+            if detector(path) != chip:
+                continue
+            t, y = _comparison(s.blob(rec), rec["sha256"], peer, sector)
+        else:
+            if _packed_detector(rec["sha256"]) != chip:
+                continue
+            t, y = _comparison.__wrapped__(s.blob(rec), rec["sha256"], peer, sector)
         check = recurrence.check(t, y, fit)
         records.append(dict(tic=peer, state=check["state"], depth=check["depth"]))
         if len(records) >= limit:
@@ -169,7 +216,55 @@ def check(tic, sector, fit, controls=0):
     )
 
 
-def prepare(t, y):
+def biweight_trend(values, width=97, step=4):
+    """Research option for one gap-free segment of six-minute bins.
+
+    Tukey weights use six local median absolute deviations. Reflect edges as
+    for scipy's median_filter. Use the median if there is no local scatter.
+    """
+    if width < 3 or width % 2 == 0 or step < 1 or not len(values):
+        raise ValueError("Expected samples, an odd window and a positive stride")
+    anchors = np.unique(np.r_[np.arange(0, len(values), step), len(values) - 1])
+    padded = np.pad(values, width // 2, mode="symmetric")
+    x = np.lib.stride_tricks.sliding_window_view(padded, width)[anchors]
+    center = np.median(x, axis=1)
+    scale = 6 * np.median(np.abs(x - center[:, None]), axis=1)
+    for _ in range(3):
+        residual = x - center[:, None]
+        u = residual / np.where(scale > 0, scale, 1)[:, None]
+        weights = np.maximum(0, 1 - u * u) ** 2
+        weight = weights.sum(axis=1)
+        center += np.divide(
+            (weights * residual).sum(axis=1),
+            weight,
+            out=np.zeros_like(center),
+            where=(scale > 0) & (weight > 0),
+        )
+    return np.interp(np.arange(len(values)), anchors, center)
+
+
+def masked_trend(values):
+    """Experimental two-pass local polynomial, symmetric about the baseline."""
+    from scipy.signal import savgol_filter
+
+    width = min(145, len(values) - (len(values) + 1) % 2)
+    if width < 9:
+        return np.full_like(values, np.median(values))
+    trend = savgol_filter(values, width, 2, mode="mirror")
+    for _ in range(2):
+        residual = values - trend
+        scale = 1.4826 * np.median(abs(residual - np.median(residual)))
+        if scale <= 0:
+            break
+        keep = abs(residual) <= 2.5 * scale
+        if keep.sum() < 4:
+            break
+        filled = np.interp(np.arange(len(values)), np.flatnonzero(keep), values[keep])
+        trend = savgol_filter(filled, width, 2, mode="mirror")
+    return trend
+
+
+def prepare(t, y, *, window=241):
     # Six-minute bins and a gap-aware local baseline. Both signs use the same clipping.
     ids = np.floor((t - t[0]) * 240).astype(int)
     if np.ptp(t) > 125 or len(t) < 40 or not np.all(np.diff(t) > 0):
@@ -181,33 +276,106 @@ def prepare(t, y):
         raise ValueError("Too few populated six-minute bins")
     flux = np.empty_like(y)
     for part in np.split(np.arange(len(t)), np.flatnonzero(np.diff(t) > 0.04) + 1):
-        flux[part] = y[part] / median_filter(y[part], 241)
+        trend = (
+            masked_trend(y[part])
+            if window == "masked145"
+            else biweight_trend(y[part])
+            if window == "biweight97"
+            else median_filter(y[part], window)
+        )
+        flux[part] = y[part] / trend
     sigma = float(1.4826 * np.median(abs(flux - np.median(flux))))
     if not sigma > 1e-10:
         raise ValueError("Insufficient dispersion")
     return t, np.clip(flux - 1, -7 * sigma, 7 * sigma), np.full_like(flux, sigma)
 
 
-def search(tic, sectors, low, high, holdout=None):
+class SparseTraining(ValueError):
+    """Both baselines failed and most usable bins occur in short segments."""
+
+    def __init__(self, sector, coverage):
+        self.coverage = dict(sector=sector, **coverage)
+        super().__init__(
+            f"S{sector} has zero residual scatter with both filters. "
+            f"{coverage['short_bins']} of {coverage['bins']} bins occur in segments under six bins."
+        )
+
+
+def sparse_coverage(t):
+    ids = np.floor((t - t[0]) * 240).astype(int)
+    counts = np.bincount(ids)
+    good = counts >= 2
+    times = np.bincount(ids, weights=t)[good] / counts[good]
+    lengths = np.diff(np.r_[0, np.flatnonzero(np.diff(times) > 0.04) + 1, len(times)])
+    short = int(lengths[lengths < 6].sum())
+    if short > len(times) / 2:
+        return dict(
+            bins=len(times),
+            short_bins=short,
+            longest=int(max(lengths)),
+            segments=len(lengths),
+        )
+    return None
+
+
+def search(tic, sectors, low, high, holdout=None, *, grid="full"):
+    if grid not in ("full", "adaptive"):
+        raise ValueError("Choose full or adaptive grid")
     if len(set(sectors)) != len(sectors) or holdout in sectors:
         raise ValueError("Use distinct training and holdout sectors")
     if not 0.3 <= low < high <= 30:
         raise ValueError("Require 0.3 <= minimum < maximum <= 30 days")
     parts = []
     hashes = []
+    fallback = []
     for n in sorted(sectors):
         t, y, _, rec = curve(tic, n)
-        parts.append(prepare(t, y))
+        try:
+            part = prepare(t, y)
+        except ValueError as exc:
+            if str(exc) != "Insufficient dispersion":
+                raise
+            # A running median can exactly follow long, monotone stretches.
+            # Keep training and holdout independent even on this fallback.
+            try:
+                part = prepare(t, y, window="biweight97")
+            except ValueError as fallback_error:
+                if str(fallback_error) == "Insufficient dispersion":
+                    coverage = sparse_coverage(t)
+                    if coverage:
+                        raise SparseTraining(n, coverage) from fallback_error
+                raise ValueError(
+                    f"Biweight fallback failed: {fallback_error}"
+                ) from fallback_error
+            fallback.append(n)
+        parts.append(part)
         hashes.append(rec["sha256"])
-    result = fit_parts(parts, low, high)
+    if grid == "adaptive":
+        result = fit_parts(parts, low, high, adaptive_stride=5)
+        result["grid"] = dict(method="adaptive", stride=5, peaks=24)
+    else:
+        result = fit_parts(parts, low, high)
     result.update(
         tic=tic,
         training=sorted(sectors),
         sha256=hashes,
         interpretation="Exploratory search. Scores assume white noise. Only the excluded sector tests recurrence independently.",
     )
+    if grid == "adaptive":
+        result["interpretation"] += (
+            " Experimental sparse grid can miss narrow peaks. Recheck with the full grid before review."
+        )
+    if fallback:
+        result["biweight_sectors"] = fallback
+        result["interpretation"] += (
+            " Median residual scatter vanished. Biweight fallback requires independent review."
+        )
     if holdout is not None:
         result["holdout"] = check(tic, holdout, result["fit"], 6)
+        if fallback:
+            result["holdout"]["warnings"].append(
+                "Training required a biweight fallback after zero median scatter"
+            )
     return result
 
 
@@ -224,24 +392,35 @@ def eclipse_stats(stats):
     )
 
 
-def fit_parts(parts, low, high):
+def fit_parts(parts, low, high, *, coarse_stride=1, adaptive_stride=None):
     t, flux, sigma = np.hstack(parts)
     order = np.argsort(t)
     t, flux, sigma = t[order], flux[order], sigma[order]
-    if np.ptp(t) > 125 or np.any(np.diff(t) <= 0):
+    if np.ptp(t) > 150 or np.any(np.diff(t) <= 0):
         raise ValueError(
-            "Use non-overlapping sectors spanning up to 125 days. Test distant sectors as holdouts."
+            "Use non-overlapping sectors spanning up to 150 days. Test distant sectors as holdouts."
         )
     durations = np.array([0.025, 0.04, 0.065, 0.10, 0.15, 0.20])
     durations = durations[durations < low * 0.22]
     # A log grid limits accumulated phase drift to half the shortest duration.
     count = int(np.ceil(np.log(high / low) * np.ptp(t) * 2 / durations.min())) + 1
-    periods = np.geomspace(low, high, max(500, count))
+    if coarse_stride not in (1, 4) or (
+        adaptive_stride is not None and coarse_stride != 1
+    ):
+        raise ValueError("Unsupported grid stride")
+    periods = np.geomspace(
+        low, high, max(500, (count - 1 + coarse_stride - 1) // coarse_stride + 1)
+    )
 
     def peak(sign):
         model = BoxLeastSquares(t, 1 + sign * flux, sigma)
-        coarse = model.power(periods, durations, oversample=5, objective="snr")
-        i = int(np.argmax(coarse.power))
+        from . import fast_bls
+
+        if adaptive_stride is not None:
+            i = fast_bls.adaptive_peak(model, periods, durations, adaptive_stride)
+        else:
+            coarse = fast_bls.power(model, periods, durations, 5, snr=True)
+            i = int(np.argmax(coarse))
         fine = model.power(
             np.linspace(
                 periods[max(0, i - 1)], periods[min(len(periods) - 1, i + 1)], 61
@@ -277,7 +456,11 @@ def fit_parts(parts, low, high):
 
 def split_search(tic, sector, low, high):
     """Exploratory within-sector screen. No normalization across the split."""
-    t, y, meta, rec = curve(tic, sector)
+    return split_fit(tic, sector, low, high, *curve(tic, sector))
+
+
+def split_fit(tic, sector, low, high, t, y, meta, rec, *, window=241):
+    """Use the same scoring path for real observations and isolated calibration data."""
     cut = t[0] + 0.55 * (t[-1] - t[0])
     early = t < cut
     late = t >= cut + 0.25
@@ -291,7 +474,26 @@ def split_search(tic, sector, low, high):
     upper = min(high, np.ptp(t[early]) / 2, np.ptp(t[late]) / 2)
     if upper <= low:
         raise ValueError("Insufficient time span")
-    result = fit_parts([prepare(t[early], y[early])], low, upper)
+    if window == "multiscale":
+        from . import period_rank
+
+        result = period_rank.multiscale(
+            prepare(t[early], y[early], window=61),
+            prepare(t[early], y[early], window=145),
+            low,
+            upper,
+        )
+    elif window in ("ranked97", "noise97"):
+        from . import period_rank
+
+        result = period_rank.search(
+            prepare(t[early], y[early], window=97),
+            low,
+            upper,
+            adjust_noise=window == "noise97",
+        )
+    else:
+        result = fit_parts([prepare(t[early], y[early], window=window)], low, upper)
     fit = result["fit"]
     test = recurrence.check(t[late], y[late], fit)
     events = test.pop("events")

@@ -1,0 +1,102 @@
+[
+  {
+    "synthetic": {
+      "noise": {
+        "weak": 32
+      },
+      "transit": {
+        "repeat": 32
+      },
+      "secondary": {
+        "caution": 32
+      },
+      "spike": {
+        "quiet": 32
+      },
+      "excursion": {
+        "dip": 32
+      }
+    },
+    "seconds": 0.282
+  },
+  {
+    "replayed": [
+      {
+        "tic": 682411,
+        "sector": 108,
+        "sha256": "d4a7f65d948aee41caa987f7e094bee33b0df5cc41c45991d793eee486b2d661",
+        "state": "weak"
+      },
+      {
+        "tic": 1450635,
+        "sector": 106,
+        "sha256": "42de84d1abfef581c977a3f379088ca11c9055897384e30d39dfdbac533b2686",
+        "state": "weak"
+      },
+      {
+        "tic": 1450635,
+        "sector": 108,
+        "sha256": "824019135a534da4a61f605077dced2578ecebb282323df6cee940dcfbd1742b",
+        "state": "weak"
+      },
+      {
+        "tic": 4983692,
+        "sector": 88,
+        "sha256": "f3507a1c2ee855d3810a8b0b77e9dc8c847ba44537947f8381e3ec68f272c868",
+        "state": "weak"
+      },
+      {
+        "tic": 4983692,
+        "sector": 108,
+        "sha256": "f23b9ebd09581f1fbd7ec326a0f37a6200e4c3b8e06c30476cccc2348e157ddf",
+        "state": "weak"
+      },
+      {
+        "tic": 7264867,
+        "sector": 97,
+        "sha256": "54a5b398758c3dcb000971f562da8d2e57ec622f265e93b1bc14cf683c831155",
+        "state": "weak"
+      },
+      {
+        "tic": 7264867,
+        "sector": 104,
+        "sha256": "996207cfa73c250d81c871dd53f9b93c5ad7bcb98a1011196bdae68ba67e036c",
+        "state": "weak"
+      },
+      {
+        "tic": 7494431,
+        "sector": 4,
+        "sha256": "52ed7f1a50e2fbe94689ec9b0d225d6854593ef31d50bd1756c4ee94d57129e3",
+        "state": "weak"
+      },
+      {
+        "tic": 9967272,
+        "sector": 31,
+        "sha256": "c21faaef57c3ae5951a95e8b99510a55e0952527b2b21f5d99b977f7e4fb6d4a",
+        "state": "weak"
+      },
+      {
+        "tic": 9967272,
+        "sector": 109,
+        "sha256": "00aad0b3643161e702be475cf0a73a2bae4e31c74cddf963decdac7428347aaa",
+        "state": "weak"
+      },
+      {
+        "tic": 11652229,
+        "sector": 104,
+        "sha256": "f4f5d0a89c92d84018d58921f5c7bd9a7491d8eda4f2a838cc58df164f7fe6b0",
+        "state": "weak"
+      },
+      {
+        "tic": 12377900,
+        "sector": 106,
+        "sha256": "da965d6e8da978f402e150b316f43df88103fb285ab0ae65148e12dcf14a4321",
+        "state": "caution"
+      }
+    ],
+    "original_bytes": 25764480,
+    "level2_bytes": 10647496,
+    "level6_bytes": 10472272,
+    "seconds": 1.773
+  }
+]

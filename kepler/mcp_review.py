@@ -8,6 +8,7 @@ import time
 
 from . import autonomy as a
 from . import deep_review, lab
+from . import store as s
 
 
 def screens(db):
@@ -28,9 +29,10 @@ def extra_sectors(db, rows):
         fit = json.loads(data)["fit_id"]
         prefix = f"tic-{tic}-s"
         cached = db.execute(
-            """SELECT DISTINCT json_extract(data,'$.key') FROM records
-             WHERE kind='dataset' AND json_extract(data,'$.key') GLOB ?""",
-            (prefix + "*",),
+            """SELECT DISTINCT json_extract(data,'$.key') FROM records INDEXED BY datasets_by_key
+             WHERE kind='dataset' AND json_extract(data,'$.key')>=?
+             AND json_extract(data,'$.key')<?""",
+            (prefix, f"tic-{tic}-t"),
         )
         tested = {
             v
@@ -171,7 +173,7 @@ async def run():
     from mcp.client.stdio import stdio_client
 
     deadline = time.monotonic() + 150
-    batch = 36 if a.pace()[0] >= 6 else 60
+    batch = 120 if a.pace()[0] >= 6 else 480
     with a.db() as db:
         jobs = pending(db, limit=batch)
         rows = screens(db)
@@ -185,7 +187,7 @@ async def run():
             (tic, n)
             for tic, n, data in rows
             if not data and f"flag/{tic}/{n}" not in delays
-        ][:3]
+        ][:80]
         extras = [j for j in extra_sectors(db, rows) if f"{j[3]}/{j[4]}" not in delays]
         jobs = (extras[:3] + jobs)[:batch]
     config = StdioServerParameters(
@@ -218,7 +220,7 @@ async def run():
         deep_pending = await deep_review.advance(call)
         await deep_review.advance_fields(call)
         for tic, n in flags:
-            if a.pace()[1] or not a.get("enabled"):
+            if time.monotonic() >= deadline or a.pace()[1] or not a.get("enabled"):
                 break
             try:
                 result = await call("screen_candidate", tic=tic, sector=n)
@@ -234,12 +236,19 @@ async def run():
                     "INSERT OR REPLACE INTO mcp_screens VALUES(?,?,?)",
                     (result["fit_id"], int(time.time()), json.dumps(result)),
                 )
-            await asyncio.sleep(1)
+            await asyncio.sleep(0)
         for tic, source, sector, fit_id, test_id in jobs:
             if time.monotonic() >= deadline or a.pace()[1] or not a.get("enabled"):
                 break
             try:
-                fit = lab.load(fit_id)["result"]
+                # Fixed timing needs four scalars. Loading every plot would
+                # reconstruct the entire periodogram for compact survey runs.
+                fit = s.get(fit_id, "run").get("summary", {})
+                if (
+                    not {"period_d", "epoch_bjd_tdb", "duration_h", "depth"}
+                    <= fit.keys()
+                ):
+                    fit = lab.load(fit_id)["result"]
                 check = await call(
                     "check_transit",
                     tic=tic,
@@ -262,7 +271,7 @@ async def run():
                     "INSERT OR IGNORE INTO mcp_checks VALUES(?,?,?,?)",
                     (fit_id, test_id, int(time.time()), json.dumps(check)),
                 )
-            await asyncio.sleep(1)
+            await asyncio.sleep(0)
     with a.db() as db:
         since = int(time.time()) - 21600
         records = [

@@ -113,3 +113,58 @@ def test_autonomous_followup_preserves_screen_and_does_not_repeat(
     with qlp.a.db() as db:
         assert db.execute("SELECT state FROM split_reviews").fetchone() == ("recheck",)
         assert len(qlp.summary(db)) == 3
+
+
+def test_double_period_keeps_joint_prediction(tmp_path, monkeypatch):
+    from kepler import deep_review, split_review
+
+    monkeypatch.setattr(s, "ROOT", tmp_path)
+    monkeypatch.setattr(qlp, "allowed", lambda: True)
+    fit = dict(period_d=10.6, epoch_bjd_tdb=2461111.5)
+    key = "double/v1/1.0/10.0/first/second/last"
+    data = dict(
+        training=[2, 3],
+        fit=fit,
+        request=dict(minimum_days=10.494),
+        cautions=["reused sector"],
+    )
+    with qlp.a.db() as db:
+        deep_review.initialize(db)
+        split_review.initialize(db)
+        db.execute("CREATE TABLE binary_checks(tic INTEGER,updated INTEGER,data TEXT)")
+        db.execute("CREATE TABLE split_followups(run TEXT,low REAL,data TEXT)")
+        db.execute(
+            """INSERT INTO binary_checks VALUES(71,unixepoch(),'{"periods":[]}')"""
+        )
+        db.execute(
+            "INSERT INTO deep_reviews VALUES(?,71,0,1,'caution',?)",
+            (key, json.dumps(data)),
+        )
+
+    def get(run, kind):
+        assert run == "second" and kind == "run"
+        return dict(
+            key="tic-71-s3",
+            summary=dict(RA_OBJ=2, DEC_OBJ=7, period_d=10.59),
+            manifest=[dict(sha256="a")],
+        )
+
+    monkeypatch.setattr(s, "get", get)
+    monkeypatch.setattr(s, "acquire", lambda *args: dict(sha256="b"))
+    monkeypatch.setattr(s, "cached_dataset", lambda *args: None)
+    monkeypatch.setattr(qlp, "coverage", lambda *args: [1])
+
+    def check(tic, n, record, source, forecast):
+        assert (tic, n, source, forecast) == (71, 1, fit, None)
+        return dict(
+            frozen=dict(state="Weak at fixed times"),
+            role="initial",
+            independent=dict(period_d=9),
+        )
+
+    monkeypatch.setattr(qlp, "check", check)
+    assert qlp.follow_one()["sectors"] == [1]
+    assert qlp.follow_one()["role"] == "initial"
+    assert qlp.follow_one() is None
+    with qlp.a.db() as db:
+        assert "TIC 71" in qlp.summary(db)[0]

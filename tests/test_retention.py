@@ -157,3 +157,145 @@ def test_exclusions(home, monkeypatch, change):
         )
         assert not retention.candidates(db, 2)
     assert path.exists()
+
+
+def test_cycle_exact_temporary_replay(home, monkeypatch):
+    from kepler import cycle, deep_review, recycle
+
+    row, doc, path = setup_fit(home, monkeypatch)
+    a.put(recycle_enabled=True)
+    rec = doc["manifest"][0]
+    source = home / rec["sha256"]
+    temp = home / "test-temp"
+    source.rename(temp)
+    with a.db() as db:
+        deep_review.initialize(db)
+        recycle.initialize(db)
+        db.execute(
+            "update auto_queue set result=json_set(result,'$.recycled',unixepoch())"
+        )
+        assert not cycle.pending(db, 0, 10)
+        archived = cycle.pending(db, 0, 10, True)[0]
+    temp.write_bytes(b"bad")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        retention.retire(archived, "transit", source=temp, automatic=True)
+    assert path.exists()
+    temp.write_bytes(b"photometry")
+    assert retention.retire(archived, "transit", source=temp, automatic=True) > 0
+    assert not source.exists()
+    temp.rename(source)
+    assert lab.load(doc["id"]) == doc
+
+
+def test_noncanonical_replay_keeps_original(home, monkeypatch):
+    row, doc, path = setup_fit(home, monkeypatch)
+    path.write_bytes(gzip.compress(json.dumps(doc, indent=2).encode()))
+    meta = s.get(doc["id"], "run")
+    meta["sha256"] = s.sha(path)
+    with s.db() as db:
+        db.execute("update records set data=? where id=?", (s.dumps(meta), doc["id"]))
+    with pytest.raises(ValueError, match="differs"):
+        retention.retire(row, "transit")
+    assert path.exists()
+
+
+def test_local_parallel_groups_and_pause(home, monkeypatch):
+    from threading import Barrier
+
+    from kepler import cycle, instances
+
+    rows = [(1, 31, 1, "{}"), (2, 31, 2, "{}"), (3, 32, 1, "{}")]
+    barrier = Barrier(2, timeout=5)
+    calls = []
+
+    def compact(row, remote):
+        assert not remote
+        assert instances.busy(f"claims/tic-{row[1]}")
+        if row[2] == 1:
+            barrier.wait()
+        calls.append(row[0])
+        return 100
+
+    monkeypatch.setattr(cycle, "active", lambda: True)
+    monkeypatch.setattr(cycle, "compact", compact)
+    assert cycle.local_replays(rows, 2) == (300, False)
+    assert sorted(calls) == [1, 2, 3]
+    assert calls.index(1) < calls.index(2)
+    monkeypatch.setattr(cycle, "active", lambda: False)
+    assert cycle.local_replays(rows, 2) == (0, True)
+    assert len(calls) == 3
+
+
+def test_local_parallel_replays_restore(home, monkeypatch):
+    from kepler import cycle
+
+    row, doc, path = setup_fit(home, monkeypatch)
+    a.put(recycle_enabled=True)
+    monkeypatch.setattr(cycle, "active", lambda: True)
+    monkeypatch.setattr(
+        cycle,
+        "compact",
+        lambda row, remote: retention.retire(row, "transit", automatic=True),
+    )
+    size = path.stat().st_size
+    assert cycle.local_replays([row], 3) == (size, False)
+    assert not path.exists()
+    assert lab.load(doc["id"]) == doc
+
+
+def test_followup_exact_reconstruction(home, monkeypatch):
+    row, doc, path = setup_fit(home, monkeypatch)
+    doc["id"] = "d" * 16
+    path = home / (doc["id"] + ".json.gz")
+    doc["question"] = "Nearby survey S31 • followup"
+    path.write_bytes(gzip.compress(s.dumps(doc).encode()))
+    s.save(doc["id"], "run", dict(doc, sha256=s.sha(path)))
+    raw = json.loads(row[3])
+    raw.update(
+        followup=doc["id"], transit="c" * 16, reasons=["Failed second detrending check"]
+    )
+    with a.db() as db:
+        db.execute("update auto_queue set result=?", (s.dumps(raw),))
+    assert retention.retire((*row[:3], s.dumps(raw)), "followup") > 0
+    assert lab.load(doc["id"]) == doc
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "none",
+        "flag",
+        "other_reason",
+        "specialist",
+        "missing_followup",
+        "known",
+        "flare",
+    ],
+)
+def test_second_pass_selection(home, monkeypatch, block):
+    from kepler import rejected_plots
+
+    row, _, _ = setup_fit(home, monkeypatch)
+    raw = json.loads(row[3])
+    raw.update(followup="d" * 16, reasons=["Failed second detrending check"])
+    if block == "flag":
+        raw["review"] = True
+    if block == "other_reason":
+        raw["reasons"].append("uncertain")
+    if block == "missing_followup":
+        del raw["followup"]
+    if block == "flare":
+        raw["bursts"] = 1
+    with a.db() as db:
+        db.execute("CREATE TABLE expert_cases(tic INTEGER,state TEXT)")
+        db.execute(
+            "update auto_queue set result=?,target=?",
+            (s.dumps(raw), s.dumps(dict(known=[1] if block == "known" else []))),
+        )
+        if block == "specialist":
+            db.execute("INSERT INTO expert_cases VALUES (7,'inspect')")
+        assert bool(rejected_plots.candidates(db)) == (block == "none")
+        if block == "none":
+            for rid in (raw["transit"], raw["followup"]):
+                db.execute("INSERT INTO retired_plots(run) VALUES(?)", (rid,))
+                assert bool(rejected_plots.candidates(db)) == (rid == raw["transit"])

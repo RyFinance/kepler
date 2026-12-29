@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 from datetime import UTC, datetime
@@ -106,14 +107,14 @@ def count(kind):
         ).fetchone()[0]
 
 
-def run_headers(after=0):
+def run_headers(after=0, *, limit=-1, offset=0):
     """Small history projection. Reading full manifests here scales poorly."""
     with db() as c:
         return c.execute(
             """SELECT rowid,id,json_extract(data,'$.name'),json_extract(data,'$.engine'),
             json_extract(data,'$.summary.model'),json_extract(data,'$.started')
-            FROM records WHERE kind='run' AND rowid>? ORDER BY rowid DESC""",
-            (after,),
+            FROM records WHERE kind='run' AND rowid>? ORDER BY rowid DESC LIMIT ? OFFSET ?""",
+            (after, limit, offset),
         ).fetchall()
 
 
@@ -127,19 +128,50 @@ def latest_run(dataset):
         return row[0] if row else None
 
 
+class DatasetIndex:
+    """Share one view of append-only dataset headers across desktop pages."""
+
+    def __init__(self):
+        self.after = 0
+        self.headers = {}
+
+    def refresh(self):
+        with db() as c:
+            rows = c.execute(
+                """SELECT rowid,json_extract(data,'$.key'),id,json_extract(data,'$.name'),
+                json_extract(data,'$.created'),json_extract(data,'$.files[0].role')
+                FROM records WHERE kind='dataset' AND rowid>? ORDER BY rowid""",
+                (self.after,),
+            )
+            for index, key, rid, name, created, role in rows:
+                self.headers[key] = dict(id=rid, name=name, created=created, role=role)
+                self.after = index
+        return self.headers
+
+
 def dataset_headers():
-    with db() as c:
-        return {
-            key: dict(id=rid, name=name, created=created, role=role)
-            for key, rid, name, created, role in c.execute("""SELECT json_extract(data,'$.key'),id,
-            json_extract(data,'$.name'),json_extract(data,'$.created'),json_extract(data,'$.files[0].role')
-            FROM records WHERE kind='dataset' ORDER BY rowid""")
-        }
+    return DatasetIndex().refresh()
+
+
+def present(digest):
+    if (ROOT / digest).is_file():
+        return True
+    from .lcpack import archive
+
+    return len(digest) == 64 and archive(digest).is_file()
 
 
 def blob(record):
     p = ROOT / record["sha256"]
-    if sha(p) != record["sha256"]:
+    try:
+        digest = sha(p)
+    except FileNotFoundError:
+        if record.get("role") != "lc" or not present(record["sha256"]):
+            raise
+        from .lcpack import open_local
+
+        return open_local(record["sha256"])
+    if digest != record["sha256"]:
         raise ValueError(f"Corrupt object {p.name}")
     return p
 
@@ -178,23 +210,62 @@ def validate_fits(p):
                 raise ValueError("Empty FITS extension")
 
 
+_transport = threading.local()
+
+
+def _download(url, **kwargs):
+    """Reuse an HTTPS connection only for the public TESS archive on this thread."""
+    if not url.startswith("https://stpubdata.s3.amazonaws.com/tess/public/tid/"):
+        return requests.get(url, **kwargs)
+    if getattr(_transport, "pid", None) != os.getpid():
+        _transport.session = requests.Session()
+        _transport.pid = os.getpid()
+    _transport.session.cookies.clear()
+    return _transport.session.get(url, **kwargs)
+
+
+class StorageHold(OSError):
+    """A temporary capacity hold must not spend the observation's retry budget."""
+
+
 def fetch(url, p, *, limit=LIMIT):
+    from . import autonomy as a
+
+    if a.get("stream_pipeline", False):
+        from .pipeline import reserve
+
+        with reserve(limit, p):
+            return _fetch(url, p, limit)
+    return _fetch(url, p, limit)
+
+
+def _fetch(url, p, limit):
+    from . import autonomy as a
+    from . import stage_metrics
+
+    if a.get("survey_cap_bytes", 0) and (
+        a.get("downloads_paused", False) or a.storage_status()["cap_cleanup"]
+    ):
+        raise StorageHold("Offline survey cleanup · downloads blocked")
     for n in range(4):
         offset = p.stat().st_size if p.exists() else 0
         try:
-            with requests.get(
-                url,
-                headers={"Range": f"bytes={offset}-", "Accept-Encoding": "identity"}
-                if offset
-                else {},
-                stream=True,
-                timeout=(15, 90),
-            ) as r:
+            with stage_metrics.measure("headers"):
+                response = _download(
+                    url,
+                    headers={"Range": f"bytes={offset}-", "Accept-Encoding": "identity"}
+                    if offset
+                    else {},
+                    stream=True,
+                    timeout=(15, 90),
+                )
+            with response as r:
                 if r.status_code == 416:
                     p.unlink(missing_ok=True)
                     continue
                 if r.status_code == 429:
-                    time.sleep(min(90, int(r.headers.get("Retry-After", "15"))))
+                    with stage_metrics.measure("backoff"):
+                        time.sleep(min(90, int(r.headers.get("Retry-After", "15"))))
                     continue
                 r.raise_for_status()
                 if r.status_code == 206 and not r.headers.get(
@@ -203,7 +274,10 @@ def fetch(url, p, *, limit=LIMIT):
                     raise ValueError("Invalid range")
                 if int(r.headers.get("Content-Length", 0)) > limit:
                     raise ValueError(f"File exceeds {limit // 1024**2} MiB")
-                with p.open("ab" if r.status_code == 206 else "wb") as out:
+                with (
+                    stage_metrics.measure("body"),
+                    p.open("ab" if r.status_code == 206 else "wb") as out,
+                ):
                     for chunk in r.iter_content(65536):
                         if out.tell() + len(chunk) > limit:
                             raise ValueError(f"File exceeds {limit // 1024**2} MiB")
@@ -212,11 +286,14 @@ def fetch(url, p, *, limit=LIMIT):
         except requests.RequestException as exc:
             if n == 3 or exc.response is not None and exc.response.status_code < 500:
                 raise
-            time.sleep(2**n)
+            with stage_metrics.measure("backoff"):
+                time.sleep(2**n)
     raise OSError("Request retry budget exhausted")
 
 
 def acquire(role, url=None, local=None):
+    from . import stage_metrics
+
     ROOT.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(ROOT).free < LIMIT * 2:
         raise OSError("Insufficient free disk space for acquisition")
@@ -225,14 +302,16 @@ def acquire(role, url=None, local=None):
     with open(str(tmp) + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if url:
-            fetch(url, tmp)
+            with stage_metrics.measure("transfer"):
+                fetch(url, tmp)
         else:
             if Path(local).stat().st_size > LIMIT:
                 raise ValueError("File exceeds 64 MiB")
             shutil.copyfile(local, tmp)
         try:
             if role in ["image", "lc"]:
-                validate_fits(tmp)
+                with stage_metrics.measure("validation"):
+                    validate_fits(tmp)
             if role in ["ephemeris", "catalogue"]:
                 json.loads(tmp.read_bytes())
             if role == "damit":
@@ -357,19 +436,21 @@ def register(key, name, files):
     )
 
 
-def cached_dataset(key):
+def cached_dataset(key, *, connection=None):
     """Latest cached dataset by ID or key, with no implicit download."""
-    with db() as conn:
-        row = conn.execute(
-            """
+    if connection is None:
+        with db() as conn:
+            return cached_dataset(key, connection=conn)
+    row = connection.execute(
+        """
             SELECT data FROM records WHERE rowid IN (
                 SELECT rowid FROM records WHERE kind='dataset' AND id=?
                 UNION ALL
                 SELECT rowid FROM records WHERE kind='dataset' AND json_extract(data,'$.key')=?
             ) ORDER BY rowid DESC LIMIT 1
         """,
-            (key, key),
-        ).fetchone()
+        (key, key),
+    ).fetchone()
     return json.loads(row[0]) if row else None
 
 
@@ -378,6 +459,10 @@ def dataset(key, refresh=False):
         cached = cached_dataset(key)
         if cached:
             for record in cached["files"]:
+                if record["role"] == "lc" and not present(record["sha256"]):
+                    from .recycle import restore
+
+                    restore(record)
                 blob(record)
             return cached
     if key.startswith("tic-"):

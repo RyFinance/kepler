@@ -1,10 +1,38 @@
 """Test a frozen ephemeris on another sector without refitting period or epoch."""
 
+import os
+
 import numpy as np
-from scipy.ndimage import median_filter
+
+from .fast_controls import controls as native_controls
+from .filters import median_filter
+
+INDEXED = os.getenv("KEPLER_RECURRENCE", "indexed") != "reference"
 
 
-def check(time, flux, fit):
+def phase_candidates(t, centers, p, d, epoch):
+    """Conservative superset. Recheck every candidate using the original expression."""
+    # Bound rounding in subtracting large absolute dates and reducing modulo p.
+    margin = 64 * np.finfo(float).eps * max(abs(epoch), abs(t[0]), abs(t[-1]), p, 1.0)
+    if margin >= p / 8 or not np.isfinite(t[[0, -1]]).all():
+        return None
+    phase = (t - epoch) % p
+    order = np.argsort(phase)
+    phase = phase[order]
+    # Include shifted copies only at the seam, without duplicating any sample
+    # within one interval (duration < p/4 and margin < p/8).
+    radius = d / 2 + margin
+    left = phase.searchsorted(p - radius)
+    right = phase.searchsorted(radius, side="right")
+    phase = np.concatenate((phase[left:] - p, phase, phase[:right] + p))
+    order = np.concatenate((order[left:], order, order[:right]))
+    targets = (np.asarray(centers) - epoch) % p
+    starts = phase.searchsorted(targets - radius)
+    ends = phase.searchsorted(targets + radius, side="right")
+    return [order[a:b] for a, b in zip(starts, ends)]
+
+
+def check(time, flux, fit, *, indexed=INDEXED):
     p, d, epoch = fit["period_d"], fit["duration_h"] / 24, fit["epoch_bjd_tdb"]
     if not 0 < d < p:
         raise ValueError("Invalid duration or period")
@@ -30,11 +58,12 @@ def check(time, flux, fit):
         size = 2 * int(min(750, max(12, 3 * d / cadence))) + 1
         y[block] = f[block] / median_filter(f[block], size)
 
-    def depth(center):
-        inside = abs((t - center + p / 2) % p - p / 2) < d / 2
+    def depth(center, ids=None):
+        times = t if ids is None else t[ids]
+        inside = abs((times - center + p / 2) % p - p / 2) < d / 2
         if inside.sum() < 12:
             return None
-        return float(np.median(1 - y[inside]))
+        return float(np.median(1 - y[inside if ids is None else ids[inside]]))
 
     obs = depth(epoch)
     events = []
@@ -55,12 +84,28 @@ def check(time, flux, fit):
             else None
         )
         events.append(dict(mid=mid, samples=len(inside), depth=diff))
-    controls = [
-        depth(epoch + shift * p / 200)
+    centers = [
+        epoch + shift * p / 200
         for shift in range(1, 200)
         if min(shift, 200 - shift) * p / 200 > d
     ]
-    null = [x for x in controls if x is not None]
+    null = (
+        native_controls(t, y, centers, p, d)
+        if indexed and len(t) >= 512 and os.getenv("KEPLER_RECURRENCE") != "python"
+        else None
+    )
+    if null is None:
+        groups = (
+            phase_candidates(t, centers, p, d, epoch)
+            if indexed and len(t) >= 512
+            else None
+        )
+        controls = (
+            [depth(c) for c in centers]
+            if groups is None
+            else [depth(c, ids) for c, ids in zip(centers, groups)]
+        )
+        null = [x for x in controls if x is not None]
     measured = [x["depth"] for x in events if x["depth"] is not None]
     rank = sum(x >= obs for x in null) if obs is not None else None
     if len(measured) < 2 or obs is None or len(null) < 50:

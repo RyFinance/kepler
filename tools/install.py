@@ -3,6 +3,7 @@
 import plistlib
 import shlex
 import sys
+import tomllib
 from pathlib import Path
 
 name = "Kepler"
@@ -20,8 +21,10 @@ if app.exists() and not (app / "MacOS/kepler-local").is_file():
             CFBundleIdentifier="org.keplerworkstation.local",
             CFBundleName=name,
             CFBundlePackageType="APPL",
-            CFBundleVersion="1",
-            CFBundleShortVersionString="0.1.0",
+            CFBundleVersion="2",
+            CFBundleShortVersionString=tomllib.loads(
+                (root / "pyproject.toml").read_text()
+            )["project"]["version"],
             NSHighResolutionCapable=True,
         )
     )

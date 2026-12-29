@@ -78,6 +78,22 @@ def survey_status() -> dict[str, Any]:
             singles = dict(
                 db.execute("SELECT state,count(*) FROM split_reviews GROUP BY state")
             )
+    if a.get("adaptive_workers", False) and a.get("stream_pipeline", False):
+        from . import fleet
+
+        live = fleet.report()
+        status["stellar_fleet"] = dict(
+            healthy=sum(
+                w["healthy"] for w in live["workers"] if w["state"] == "active"
+            ),
+            active_workers=sum(w["state"] == "active" for w in live["workers"]),
+            checks=live["checks"],
+            prospective=live["prospective"],
+            repeat_validation=live["repeat_validation"],
+            anomaly_screens=live["anomaly_screens"],
+            survey_cap_bytes=a.get("survey_cap_bytes"),
+            combined_cap_bytes=a.get("emergency_cap_bytes"),
+        )
     dashboard = ROOT / "exports" / "survey.html"
     return dict(
         **status,
@@ -91,6 +107,48 @@ def survey_status() -> dict[str, Any]:
         field_status=a.get("field_status"),
         **a.storage_status(),
         dashboard=str(dashboard) if dashboard.exists() else None,
+    )
+
+
+@server.tool(annotations=read)
+def research_status(
+    study: Literal["benchmark", "pilot", "long", "filters"] = "benchmark",
+    group: Literal["all", "rapid", "slow", "short", "long"] = "all",
+) -> dict[str, Any]:
+    """Compare local simulations, never real flags. Benchmark and pilot use different stars. Filter studies group by rotation only."""
+    from .research_report import snapshot
+
+    if study == "filters" and group in ("short", "long"):
+        raise ValueError("Select all, rapid or slow for filter studies")
+    data = snapshot(only=study)
+    if study in data["errors"]:
+        return dict(study=study, state="unavailable")
+    if study not in data:
+        return dict(study=study, state="no local results")
+    report = data[study]
+    if study == "filters":
+        return dict(
+            study=study,
+            simulations=True,
+            rounds={
+                name: {
+                    k: entry[k] for k in ("num", "count", "errors", "spec", "totals")
+                }
+                for name, entry in report.items()
+                if group in ("all", name)
+            },
+        )
+    return dict(
+        study=study,
+        group=group,
+        simulations=True,
+        progress={
+            k: report[k]
+            for k in ("planned", "attempted", "pending", "missing_inputs", "errors")
+            if k in report
+        },
+        metrics=report[group],
+        interpretation="Paired injections with fixed predictions on the third sector. CPU covers fitting only. Original and inverted repeats are controls, not confirmed false positives.",
     )
 
 
@@ -250,11 +308,12 @@ def fit_transits(
     minimum_days: float = 0.5,
     maximum_days: float = 10,
     holdout: Sector | None = None,
+    grid: Literal["full", "adaptive"] = "full",
 ) -> dict[str, Any]:
-    """Search cached sectors together (span <=125 days) for dips and inverted peaks. Optionally test one excluded sector without refitting."""
+    """Search cached sectors (span <=150 days) for dips and inverted peaks. Optionally test one excluded sector. The experimental adaptive grid can miss peaks."""
     from . import vetting
 
-    return vetting.search(tic, sectors, minimum_days, maximum_days, holdout)
+    return vetting.search(tic, sectors, minimum_days, maximum_days, holdout, grid=grid)
 
 
 @server.tool(annotations=read)

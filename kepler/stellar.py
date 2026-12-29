@@ -50,7 +50,7 @@ def photometry(path):
     return *(np.array(x[idx], float) for x in (t, f, e)), meta
 
 
-def analyze(t, f, e, mode="transit", window=1.2, low=0.5, high=12.0, mask=None):
+def detrend(t, f, window):
     cadence = np.median(np.diff(t))
     if window < 0:
         raise ValueError("Negative detrending window")
@@ -62,6 +62,12 @@ def analyze(t, f, e, mode="transit", window=1.2, low=0.5, high=12.0, mask=None):
             w = min(int(window / cadence / 2), len(ids) // 2, 1500)
             if w >= 3:
                 trend[ids] = median_filter(f[ids], 2 * w + 1, mode="reflect")
+    return trend
+
+
+def analyze(t, f, e, mode="transit", window=1.2, low=0.5, high=12.0, mask=None):
+    cadence = np.median(np.diff(t))
+    trend = detrend(t, f, window)
     y = f / trend
     err = e / trend
     mad = median_abs_deviation(y, scale="normal")
@@ -117,13 +123,27 @@ def analyze(t, f, e, mode="transit", window=1.2, low=0.5, high=12.0, mask=None):
     if count > 160000:
         raise ValueError("Narrow the frequency range or split the time series")
     periods = 1 / np.linspace(1 / low, 1 / hi, max(500, count))
-    result = bls.power(periods, durations, oversample=10)
-    i = result.power.argmax()
+    from . import fast_bls
+
+    power = fast_bls.power(bls, periods, durations, 10)
+    # Astropy may return -inf at grid points with no usable box. Preserve
+    # their periods as missing, without inventing scores or moving neighbors.
+    finite = np.isfinite(power)
+    if not finite.any() or np.isnan(power).any() or np.isposinf(power).any():
+        raise ValueError("Invalid BLS periodogram")
+    i = power.argmax()
+    spectrum = dict(period=periods, power=power)
+    if not finite.all():
+        spectrum = dict(
+            period=periods[finite], power=power[finite], unscored=periods[~finite]
+        )
     r = bls.power(
         np.linspace(periods[max(0, i - 1)], periods[min(len(periods) - 1, i + 1)], 51),
         durations,
         oversample=25,
     )
+    if not np.isfinite(r.power.max()):
+        raise ValueError("Invalid refined BLS peak")
     j = r.power.argmax()
     p, d, epoch, depth, noise = [
         r[k][j] for k in ["period", "duration", "transit_time", "depth", "depth_err"]
@@ -157,7 +177,7 @@ def analyze(t, f, e, mode="transit", window=1.2, low=0.5, high=12.0, mask=None):
         odd_even_z=odd_z if np.isfinite(odd_z) else None,
         secondary_z=sec_z if np.isfinite(sec_z) else None,
         flags=flags,
-        periodogram=dict(period=periods, power=result.power),
+        periodogram=spectrum,
         table=dict(
             **table,
             phase=phase,

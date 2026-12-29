@@ -25,6 +25,28 @@ kepler data import image exposure1.fits exposure2.fits exposure3.fits
 
 The format arguments specify DAMIT lc.txt, a processed PDCSAP FITS table, CSV with numeric columns bjd_tdb, flux, error, quality, or an uncompressed primary-image FITS sequence. Each stellar file corresponds to a single observing segment. Provide positive errors in flux units. A zero quality flag means usable. Use 3–20 calibrated images of the same field, each ≤4 megapixels, with celestial WCS and UTC exposure metadata. The display assumes comparable cutouts. The per-file storage limit is 64 MiB. Imports are copied into the store and validated further by the appropriate engine. Use the returned ID for analysis. Work on trusted files only.
 
+## Injection studies
+
+~~~sh
+kepler research status
+python -m kepler.offline_trials
+python -m tools.bench_adaptive --pilot --report
+python -m tools.bench_adaptive --report
+~~~
+
+These read local results without claiming jobs. The first returns available studies as JSON and isolates failures by study in `errors`. `long` uses the original three-sector ledger. `pilot` and `benchmark` read the saved stride-seven and stride-five summaries. The keys `all`, `rapid`, `slow`, `short` and `long` within a grid study are overlapping views of the usable sample. `vs_full` compares each search against the full grid on identical inputs. `filters` shows the current single-sector injection rounds. Only these rounds include the final review test.
+
+The benchmark commands require their frozen local manifests. Omit `--report` to create or resume a study under `exports`. The checkout supplies the default exports folder. When `KEPLER_HOME` is set, grid exports are read and written under that location. See [the experiment record](../benchmarks/adaptive-grid.md) for prerequisites.
+
+### Fit cached sectors manually
+
+~~~sh
+kepler research fit 389080523 102 103 --params '{"grid":"adaptive","holdout":104}'
+kepler research fit 389080523 102 103 --params '{"holdout":104}'
+~~~
+
+The example requires these local observations. Supply a TIC followed by one to four training sectors. `minimum_days` and `maximum_days` default to 1 and 10 for this command. A separate `holdout` tests the frozen prediction. `grid` defaults to `full`. The experimental `adaptive` option explicitly marks the resulting fit. It can miss peaks. Neither command queues a survey alert.
+
 ## Analyze
 
 ~~~sh

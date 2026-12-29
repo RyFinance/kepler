@@ -35,6 +35,8 @@ def candidates(db, limit):
         FROM auto_queue q JOIN singles USING(tic) JOIN weak w USING(tic,sector)
         WHERE q.state='done' AND w.run=json_extract(q.result,'$.transit')
         AND unixepoch(q.attempted) < unixepoch()-21600
+        AND json_extract(q.result,'$.recycled') IS NULL
+        AND NOT EXISTS(SELECT 1 FROM records WHERE id=w.run AND json_extract(data,'$.compact_plots')=1)
         AND json_extract(q.result,'$.review')=0 AND json_extract(q.result,'$.bursts')=0
         AND json_extract(q.result,'$.score')<7
         AND json_extract(q.result,'$.followup') IS NULL
@@ -55,21 +57,28 @@ def digest(doc):
     return hashlib.sha256(s.dumps(doc).encode()).hexdigest()
 
 
-def rebuild(body, expected):
-    from . import flares, stellar
+def rebuild(body, expected, *, source=None, verify_only=False):
+    from . import flares, recycle, stellar
 
     doc = json.loads(body)
-    t, y, err, _ = stellar.photometry(s.blob(doc["manifest"][0]))
+    rec = doc["manifest"][0]
+    if source is None:
+        recycle.restore(rec)
+        source = s.blob(rec)
+    elif s.sha(source) != rec["sha256"]:
+        raise ValueError("Replay source checksum mismatch")
+    t, y, err, _ = stellar.photometry(source)
     fit = {"transit": stellar.analyze, "flare": flares.screen}[doc["engine"]]
     plots = fit(t, y, err, **doc["effective_parameters"])
     for key in ("table", "periodogram"):
         doc["result"][key] = plots[key]
-    if digest(doc) != expected:
+    encoded = s.dumps(doc).encode()
+    if hashlib.sha256(encoded).hexdigest() != expected:
         raise ValueError(
             "Local plot reconstruction differs from the original. Re-run this analysis."
         )
     # Match the list-based interface of lab.load.
-    return json.loads(s.dumps(doc))
+    return None if verify_only else json.loads(encoded)
 
 
 def restore(meta):
@@ -84,7 +93,7 @@ def restore(meta):
     return rebuild(*row)
 
 
-def retire(row, tag):
+def retire(row, tag, *, source=None, automatic=False):
     seq, tic, sector, raw = row
     rid = json.loads(raw)[tag]
     if not re.fullmatch("[0-9a-f]{16}", rid):
@@ -99,34 +108,42 @@ def retire(row, tag):
     if (
         meta["key"] != f"tic-{tic}-s{sector}"
         or meta["question"] != f"Nearby survey S{sector} • {tag}"
-        or meta["engine"] != {"stellar": "flare", "transit": "transit"}[tag]
+        or meta["engine"]
+        != {"stellar": "flare", "transit": "transit", "followup": "transit"}[tag]
         or len(meta["manifest"]) != 1
         or meta["manifest"][0]["role"] != "lc"
         or s.sha(path) != meta["sha256"]
     ):
         return 0
     with gzip.open(path) as file:
-        doc = json.load(file)
+        # Survey archives are written with s.dumps. Hash the exact stored
+        # representation before decoding. Noncanonical archives fail closed.
+        payload = file.read()
+    expected = hashlib.sha256(payload).hexdigest()
+    doc = json.loads(payload)
+    del payload
     if any(
         doc[key] != meta[key]
         for key in ("id", "key", "manifest", "engine", "effective_parameters")
     ):
         return 0
-    expected = digest(doc)
+    if "plot_digest" in doc:
+        return 0
     for key in ("table", "periodogram"):
         doc["result"][key] = None
     body = s.dumps(doc)
     # Full offline replay and exact comparison before deleting any plot file.
-    rebuild(body, expected)
+    rebuild(body, expected, source=source, verify_only=True)
     with a.db() as db:
         db.execute("BEGIN IMMEDIATE")
         if not db.execute(
             """SELECT 1 FROM auto_queue WHERE seq=? AND state='done' AND result=?
-            AND NOT EXISTS(SELECT 1 FROM auto_queue WHERE tic=? AND seq!=?)
+            AND (? OR NOT EXISTS(SELECT 1 FROM auto_queue WHERE tic=? AND seq!=?))
+            AND (NOT ? OR EXISTS(SELECT 1 FROM auto_settings WHERE key='recycle_enabled' AND value='true'))
             AND NOT EXISTS(SELECT 1 FROM records WHERE kind='review' AND json_extract(data,'$.run')=?)
             AND NOT EXISTS(SELECT 1 FROM tasks WHERE run=?)
             AND EXISTS(SELECT 1 FROM auto_settings WHERE key='enabled' AND value='true')""",
-            (seq, raw, tic, seq, rid, rid),
+            (seq, raw, automatic, tic, seq, automatic, rid, rid),
         ).fetchone():
             return 0
         db.execute(

@@ -1,0 +1,697 @@
+{
+  "engine": {
+    "python": "3.12.11",
+    "numpy": "2.5.5",
+    "astropy": "8.0.3",
+    "scipy": "1.18.1",
+    "machine": "arm64",
+    "bls": "native"
+  },
+  "studies": {
+    "joint-adaptive-v1": {
+      "plan_sha256": "682759a8641f95f053f3e36c81c6af0191e328f79185892bac52edd95900b4c3",
+      "summary_sha256": "b372dcaa0a86ae6e48427e541dd522a8cd3f75c91160a5f9068e3f2465ab35fd",
+      "size": 144,
+      "completed": 144,
+      "errors": 0,
+      "adaptive_stride": 7,
+      "all": {
+        "n": 144,
+        "joint": {
+          "matched": 52,
+          "on_time": 52,
+          "correct": 52,
+          "wrong_repeat": 23,
+          "cpu": 218.3908340000004,
+          "original": 31,
+          "inverted": 29,
+          "insufficient": 4
+        },
+        "fast": {
+          "matched": 50,
+          "on_time": 50,
+          "correct": 50,
+          "wrong_repeat": 23,
+          "cpu": 57.91332599999967,
+          "original": 32,
+          "inverted": 29,
+          "insufficient": 4
+        },
+        "adaptive": {
+          "matched": 51,
+          "on_time": 51,
+          "correct": 51,
+          "wrong_repeat": 23,
+          "cpu": 40.118022000000046,
+          "original": 31,
+          "inverted": 29,
+          "insufficient": 4
+        },
+        "timed": {
+          "matched": 51,
+          "on_time": 51,
+          "correct": 51,
+          "wrong_repeat": 23,
+          "cpu": 45.78489999999981,
+          "original": 32,
+          "inverted": 28,
+          "insufficient": 4,
+          "adjusted": 93
+        },
+        "vs_full": {
+          "fast": {
+            "injected": {
+              "period": 11,
+              "recurrence": 6,
+              "gained": 2,
+              "lost": 4,
+              "state": 7
+            },
+            "wins": 0,
+            "losses": 2,
+            "original": {
+              "period": 14,
+              "recurrence": 5,
+              "gained": 3,
+              "lost": 2,
+              "state": 9
+            },
+            "inverted": {
+              "period": 18,
+              "recurrence": 2,
+              "gained": 1,
+              "lost": 1,
+              "state": 6
+            },
+            "speedup": 3.770994503061379
+          },
+          "adaptive": {
+            "injected": {
+              "period": 3,
+              "recurrence": 1,
+              "gained": 0,
+              "lost": 1,
+              "state": 1
+            },
+            "wins": 0,
+            "losses": 1,
+            "original": {
+              "period": 3,
+              "recurrence": 0,
+              "gained": 0,
+              "lost": 0,
+              "state": 0
+            },
+            "inverted": {
+              "period": 4,
+              "recurrence": 0,
+              "gained": 0,
+              "lost": 0,
+              "state": 0
+            },
+            "speedup": 5.4437089146618485
+          },
+          "timed": {
+            "injected": {
+              "period": 3,
+              "recurrence": 3,
+              "gained": 1,
+              "lost": 2,
+              "state": 3
+            },
+            "wins": 0,
+            "losses": 1,
+            "original": {
+              "period": 3,
+              "recurrence": 1,
+              "gained": 1,
+              "lost": 0,
+              "state": 1
+            },
+            "inverted": {
+              "period": 4,
+              "recurrence": 3,
+              "gained": 1,
+              "lost": 2,
+              "state": 4
+            },
+            "speedup": 4.769931440278374
+          }
+        },
+        "timing_effect": {
+          "injected": {
+            "period": 0,
+            "recurrence": 2,
+            "gained": 1,
+            "lost": 1,
+            "state": 2
+          },
+          "wins": 0,
+          "losses": 0,
+          "original": {
+            "period": 0,
+            "recurrence": 1,
+            "gained": 1,
+            "lost": 0,
+            "state": 1
+          },
+          "inverted": {
+            "period": 0,
+            "recurrence": 3,
+            "gained": 1,
+            "lost": 2,
+            "state": 4
+          }
+        }
+      },
+      "short": {
+        "n": 72,
+        "joint": {
+          "matched": 28,
+          "on_time": 28,
+          "correct": 28,
+          "wrong_repeat": 11,
+          "cpu": 109.06519900000019,
+          "original": 16,
+          "inverted": 12,
+          "insufficient": 0
+        },
+        "fast": {
+          "matched": 26,
+          "on_time": 26,
+          "correct": 26,
+          "wrong_repeat": 11,
+          "cpu": 28.903036999999703,
+          "original": 16,
+          "inverted": 13,
+          "insufficient": 1
+        },
+        "adaptive": {
+          "matched": 27,
+          "on_time": 27,
+          "correct": 27,
+          "wrong_repeat": 11,
+          "cpu": 20.13746299999997,
+          "original": 16,
+          "inverted": 12,
+          "insufficient": 0
+        },
+        "timed": {
+          "matched": 27,
+          "on_time": 27,
+          "correct": 27,
+          "wrong_repeat": 11,
+          "cpu": 22.969124999999863,
+          "original": 16,
+          "inverted": 11,
+          "insufficient": 0,
+          "adjusted": 47
+        }
+      },
+      "long": {
+        "n": 72,
+        "joint": {
+          "matched": 24,
+          "on_time": 24,
+          "correct": 24,
+          "wrong_repeat": 12,
+          "cpu": 109.3256350000002,
+          "original": 15,
+          "inverted": 17,
+          "insufficient": 4
+        },
+        "fast": {
+          "matched": 24,
+          "on_time": 24,
+          "correct": 24,
+          "wrong_repeat": 12,
+          "cpu": 29.01028899999997,
+          "original": 16,
+          "inverted": 16,
+          "insufficient": 3
+        },
+        "adaptive": {
+          "matched": 24,
+          "on_time": 24,
+          "correct": 24,
+          "wrong_repeat": 12,
+          "cpu": 19.98055900000008,
+          "original": 15,
+          "inverted": 17,
+          "insufficient": 4
+        },
+        "timed": {
+          "matched": 24,
+          "on_time": 24,
+          "correct": 24,
+          "wrong_repeat": 12,
+          "cpu": 22.815774999999945,
+          "original": 16,
+          "inverted": 17,
+          "insufficient": 4,
+          "adjusted": 46
+        }
+      },
+      "rapid": {
+        "n": 72,
+        "joint": {
+          "matched": 34,
+          "on_time": 34,
+          "correct": 34,
+          "wrong_repeat": 16,
+          "cpu": 109.52418200000017,
+          "original": 24,
+          "inverted": 23,
+          "insufficient": 1
+        },
+        "fast": {
+          "matched": 34,
+          "on_time": 34,
+          "correct": 34,
+          "wrong_repeat": 17,
+          "cpu": 28.74668199999995,
+          "original": 24,
+          "inverted": 24,
+          "insufficient": 0
+        },
+        "adaptive": {
+          "matched": 34,
+          "on_time": 34,
+          "correct": 34,
+          "wrong_repeat": 16,
+          "cpu": 19.47328599999978,
+          "original": 24,
+          "inverted": 23,
+          "insufficient": 1
+        },
+        "timed": {
+          "matched": 34,
+          "on_time": 34,
+          "correct": 34,
+          "wrong_repeat": 16,
+          "cpu": 23.263681999999378,
+          "original": 24,
+          "inverted": 23,
+          "insufficient": 1,
+          "adjusted": 48
+        }
+      },
+      "slow": {
+        "n": 72,
+        "joint": {
+          "matched": 18,
+          "on_time": 18,
+          "correct": 18,
+          "wrong_repeat": 7,
+          "cpu": 108.86665200000023,
+          "original": 7,
+          "inverted": 6,
+          "insufficient": 3
+        },
+        "fast": {
+          "matched": 16,
+          "on_time": 16,
+          "correct": 16,
+          "wrong_repeat": 6,
+          "cpu": 29.16664399999972,
+          "original": 8,
+          "inverted": 5,
+          "insufficient": 4
+        },
+        "adaptive": {
+          "matched": 17,
+          "on_time": 17,
+          "correct": 17,
+          "wrong_repeat": 7,
+          "cpu": 20.644736000000265,
+          "original": 7,
+          "inverted": 6,
+          "insufficient": 3
+        },
+        "timed": {
+          "matched": 17,
+          "on_time": 17,
+          "correct": 17,
+          "wrong_repeat": 7,
+          "cpu": 22.521218000000435,
+          "original": 8,
+          "inverted": 5,
+          "insufficient": 3,
+          "adjusted": 45
+        }
+      }
+    },
+    "joint-adaptive-v2": {
+      "plan_sha256": "e327bae021d70f302844dc4a7b9fde06467a8304e52571fd138f4b806b7042ea",
+      "summary_sha256": "0cca6a4eef08b3c2bd614ce2e7f3e08df4c569bae9f9792739e4d108ad20a508",
+      "size": 120,
+      "completed": 120,
+      "errors": 0,
+      "adaptive_stride": 5,
+      "all": {
+        "n": 120,
+        "joint": {
+          "matched": 42,
+          "on_time": 42,
+          "correct": 42,
+          "wrong_repeat": 17,
+          "cpu": 183.87883900000006,
+          "original": 21,
+          "inverted": 20,
+          "insufficient": 7
+        },
+        "fast": {
+          "matched": 41,
+          "on_time": 41,
+          "correct": 41,
+          "wrong_repeat": 17,
+          "cpu": 48.36504600000016,
+          "original": 20,
+          "inverted": 18,
+          "insufficient": 6
+        },
+        "adaptive": {
+          "matched": 42,
+          "on_time": 42,
+          "correct": 42,
+          "wrong_repeat": 17,
+          "cpu": 42.54688700000012,
+          "original": 21,
+          "inverted": 20,
+          "insufficient": 6
+        },
+        "timed": {
+          "matched": 42,
+          "on_time": 42,
+          "correct": 42,
+          "wrong_repeat": 18,
+          "cpu": 46.899268000000326,
+          "original": 23,
+          "inverted": 18,
+          "insufficient": 7,
+          "adjusted": 77
+        },
+        "vs_full": {
+          "fast": {
+            "injected": {
+              "period": 7,
+              "recurrence": 3,
+              "gained": 1,
+              "lost": 2,
+              "state": 4
+            },
+            "wins": 0,
+            "losses": 1,
+            "original": {
+              "period": 8,
+              "recurrence": 3,
+              "gained": 1,
+              "lost": 2,
+              "state": 4
+            },
+            "inverted": {
+              "period": 11,
+              "recurrence": 4,
+              "gained": 1,
+              "lost": 3,
+              "state": 6
+            },
+            "speedup": 3.8018952571656697
+          },
+          "adaptive": {
+            "injected": {
+              "period": 3,
+              "recurrence": 0,
+              "gained": 0,
+              "lost": 0,
+              "state": 1
+            },
+            "wins": 0,
+            "losses": 0,
+            "original": {
+              "period": 3,
+              "recurrence": 0,
+              "gained": 0,
+              "lost": 0,
+              "state": 1
+            },
+            "inverted": {
+              "period": 1,
+              "recurrence": 0,
+              "gained": 0,
+              "lost": 0,
+              "state": 0
+            },
+            "speedup": 4.321793013904861
+          },
+          "timed": {
+            "injected": {
+              "period": 3,
+              "recurrence": 1,
+              "gained": 1,
+              "lost": 0,
+              "state": 3
+            },
+            "wins": 0,
+            "losses": 0,
+            "original": {
+              "period": 3,
+              "recurrence": 4,
+              "gained": 3,
+              "lost": 1,
+              "state": 6
+            },
+            "inverted": {
+              "period": 1,
+              "recurrence": 2,
+              "gained": 0,
+              "lost": 2,
+              "state": 3
+            },
+            "speedup": 3.9207187412818207
+          }
+        },
+        "timing_effect": {
+          "injected": {
+            "period": 0,
+            "recurrence": 1,
+            "gained": 1,
+            "lost": 0,
+            "state": 2
+          },
+          "wins": 0,
+          "losses": 0,
+          "original": {
+            "period": 0,
+            "recurrence": 4,
+            "gained": 3,
+            "lost": 1,
+            "state": 5
+          },
+          "inverted": {
+            "period": 0,
+            "recurrence": 2,
+            "gained": 0,
+            "lost": 2,
+            "state": 3
+          }
+        }
+      },
+      "short": {
+        "n": 60,
+        "joint": {
+          "matched": 22,
+          "on_time": 22,
+          "correct": 22,
+          "wrong_repeat": 8,
+          "cpu": 94.58820700000008,
+          "original": 11,
+          "inverted": 10,
+          "insufficient": 5
+        },
+        "fast": {
+          "matched": 22,
+          "on_time": 22,
+          "correct": 22,
+          "wrong_repeat": 8,
+          "cpu": 24.849178000000155,
+          "original": 10,
+          "inverted": 10,
+          "insufficient": 4
+        },
+        "adaptive": {
+          "matched": 22,
+          "on_time": 22,
+          "correct": 22,
+          "wrong_repeat": 8,
+          "cpu": 21.958425000000204,
+          "original": 11,
+          "inverted": 10,
+          "insufficient": 4
+        },
+        "timed": {
+          "matched": 22,
+          "on_time": 22,
+          "correct": 22,
+          "wrong_repeat": 8,
+          "cpu": 23.99188900000027,
+          "original": 13,
+          "inverted": 9,
+          "insufficient": 4,
+          "adjusted": 40
+        }
+      },
+      "long": {
+        "n": 60,
+        "joint": {
+          "matched": 20,
+          "on_time": 20,
+          "correct": 20,
+          "wrong_repeat": 9,
+          "cpu": 89.29063199999997,
+          "original": 10,
+          "inverted": 10,
+          "insufficient": 2
+        },
+        "fast": {
+          "matched": 19,
+          "on_time": 19,
+          "correct": 19,
+          "wrong_repeat": 9,
+          "cpu": 23.51586800000001,
+          "original": 10,
+          "inverted": 8,
+          "insufficient": 2
+        },
+        "adaptive": {
+          "matched": 20,
+          "on_time": 20,
+          "correct": 20,
+          "wrong_repeat": 9,
+          "cpu": 20.588461999999915,
+          "original": 10,
+          "inverted": 10,
+          "insufficient": 2
+        },
+        "timed": {
+          "matched": 20,
+          "on_time": 20,
+          "correct": 20,
+          "wrong_repeat": 10,
+          "cpu": 22.907379000000052,
+          "original": 10,
+          "inverted": 9,
+          "insufficient": 3,
+          "adjusted": 37
+        }
+      },
+      "rapid": {
+        "n": 60,
+        "joint": {
+          "matched": 31,
+          "on_time": 31,
+          "correct": 31,
+          "wrong_repeat": 13,
+          "cpu": 93.9370009999999,
+          "original": 16,
+          "inverted": 13,
+          "insufficient": 0
+        },
+        "fast": {
+          "matched": 30,
+          "on_time": 30,
+          "correct": 30,
+          "wrong_repeat": 12,
+          "cpu": 24.550296999999947,
+          "original": 16,
+          "inverted": 11,
+          "insufficient": 0
+        },
+        "adaptive": {
+          "matched": 31,
+          "on_time": 31,
+          "correct": 31,
+          "wrong_repeat": 13,
+          "cpu": 21.397307999999853,
+          "original": 16,
+          "inverted": 13,
+          "insufficient": 0
+        },
+        "timed": {
+          "matched": 31,
+          "on_time": 31,
+          "correct": 31,
+          "wrong_repeat": 14,
+          "cpu": 24.065369999999902,
+          "original": 17,
+          "inverted": 11,
+          "insufficient": 0,
+          "adjusted": 44
+        }
+      },
+      "slow": {
+        "n": 60,
+        "joint": {
+          "matched": 11,
+          "on_time": 11,
+          "correct": 11,
+          "wrong_repeat": 4,
+          "cpu": 89.94183800000016,
+          "original": 5,
+          "inverted": 7,
+          "insufficient": 7
+        },
+        "fast": {
+          "matched": 11,
+          "on_time": 11,
+          "correct": 11,
+          "wrong_repeat": 5,
+          "cpu": 23.814749000000216,
+          "original": 4,
+          "inverted": 7,
+          "insufficient": 6
+        },
+        "adaptive": {
+          "matched": 11,
+          "on_time": 11,
+          "correct": 11,
+          "wrong_repeat": 4,
+          "cpu": 21.149579000000262,
+          "original": 5,
+          "inverted": 7,
+          "insufficient": 6
+        },
+        "timed": {
+          "matched": 11,
+          "on_time": 11,
+          "correct": 11,
+          "wrong_repeat": 4,
+          "cpu": 22.833898000000424,
+          "original": 6,
+          "inverted": 7,
+          "insufficient": 7,
+          "adjusted": 33
+        }
+      }
+    }
+  },
+  "queue": {
+    "observations": 71299,
+    "rounds": 11,
+    "build_seconds": 0.0711152919975575,
+    "index_bytes": 1261568,
+    "rapid": {
+      "selected": 2,
+      "previous_ms": 25.957250007195398,
+      "indexed_ms": 2.194166008848697,
+      "speedup": 11.830121286408703
+    },
+    "slow": {
+      "selected": 6,
+      "previous_ms": 25.873459002468735,
+      "indexed_ms": 3.183124994393438,
+      "speedup": 8.12832014075497
+    }
+  },
+  "sqlite": "3.50.3"
+}

@@ -102,7 +102,8 @@ class Observatory(W.QWidget):
     def __init__(self, host):
         super().__init__()
         self.host = host
-        self.items = []
+        self.visible = []
+        self.page_number = 0
         self.version = None
         self.loaded_at = 0.0
         self.shown = None
@@ -138,8 +139,16 @@ class Observatory(W.QWidget):
             self.table.setColumnWidth(i, w)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self.detail)
-        self.find.textChanged.connect(self.filter)
-        self.mode.currentIndexChanged.connect(self.filter)
+        self.debounce = QTimer(self)
+        self.debounce.setSingleShot(True)
+        self.debounce.timeout.connect(lambda: self.show_page(0))
+        self.find.textChanged.connect(lambda: self.debounce.start(220))
+        self.mode.currentIndexChanged.connect(lambda: self.show_page(0))
+        self.page_label = label("", "muted")
+        self.previous_page = btn(
+            "Previous", lambda: self.show_page(self.page_number - 1)
+        )
+        self.next_page = btn("Next", lambda: self.show_page(self.page_number + 1))
         self.title = label("", "title")
         self.explain = hint("")
         self.stats = hint("")
@@ -174,6 +183,7 @@ class Observatory(W.QWidget):
                     self.mode,
                 ),
                 self.table,
+                row(self.previous_page, None, self.page_label, None, self.next_page),
             )
         )
         split.addWidget(scroll(box))
@@ -290,10 +300,7 @@ class Observatory(W.QWidget):
             return
         self.version = st["version"]
         self.loaded_at = now
-        entries = autonomy.status(True)["entries"]
-        if force or entries != self.items:
-            self.items = entries
-            self.filter()
+        self.show_page(self.page_number)
 
     def cells(self, t):
         r = t["result"]
@@ -318,23 +325,19 @@ class Observatory(W.QWidget):
             stage,
         ]
 
-    def filter(self):
-        seq = self.selected().get("seq") if hasattr(self, "visible") else None
-        self.visible = []
-        for t in self.items:
-            r = t["result"]
-            if (
-                self.find.text().strip() not in str(t["tic"])
-                or not [
-                    True,
-                    r.get("review"),
-                    r.get("unmatched"),
-                    r.get("bursts"),
-                    t["error"] or r.get("pixel_error"),
-                ][self.mode.currentIndex()]
-            ):
-                continue
-            self.visible.append(t)
+    def show_page(self, number):
+        seq = self.selected().get("seq")
+        self.page_number, total, self.visible = autonomy.queue_page(
+            self.mode.currentIndex(), self.find.text(), number
+        )
+        start = self.page_number * autonomy.PAGE_SIZE
+        self.page_label.setText(
+            f"{start + 1:,}–{start + len(self.visible):,} of {total:,}"
+            if total
+            else "No matches"
+        )
+        self.previous_page.setEnabled(start > 0)
+        self.next_page.setEnabled(start + len(self.visible) < total)
         keys = [t["seq"] for t in self.visible]
         if self.shown == keys:
             for idx, t in enumerate(self.visible):
@@ -389,6 +392,10 @@ class Observatory(W.QWidget):
         )
         info = []
         if t:
+            if r.get("recycled"):
+                info.append(
+                    "Original download recycled. Opening the observation may require internet access."
+                )
             if t["error"]:
                 info.append(t["error"])
             if "review" in r:

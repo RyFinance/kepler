@@ -34,3 +34,9 @@ The 36 offline tests are software and numerical checks. They do not establish sc
 The reports timer separates archive acquisition from bounded local analysis. It retains each period fit, source hashes, comparison sector, fixed-time result and caution list in SQLite. The split is chosen by sector spacing before comparing box scores. Reusing a sector examined in other searches limits statistical independence. The score is not a search-wide false alarm probability. A weak result in a later sector can also reflect timing drift.
 
 Tests inject transits and smooth variability, exclude the fitted sectors from follow-up, exercise simulated low storage and manual pause, and check that repeated detections need different sectors. The faint image pass uses a two scaled-MAD threshold in the combined stack and proper-motion-adjusted Gaia positions. A match is only a location to inspect. Repeat imaging, source identification, systematics and astrophysical classification remain separate questions.
+
+## Transit R&D · 25 December 2026
+
+The [adaptive period search](../benchmarks/adaptive-grid.md) is opt-in for manual fits. The default survey still searches the full grid. The storage reader accepts compressed sectors after byte verification and reports missing inputs separately. An indexed selection query preserves the candidate order. The desktop, CLI and read-only MCP status tool share the study summaries. The trial ledger stays separate from scientific flags.
+
+The binary catalog reader identifies signal membership and the period column by their headers, distinguishing the period from its uncertainty. A local replay of 93 checksum-verified pages preserved 13 positive and 52 empty results. Another 28 snapshots across 11 TICs explicitly marked all signals outside the catalog. These previously failed parsing. An unknown membership or malformed labeled row still raises an error. An empty catalog result cannot establish novelty.

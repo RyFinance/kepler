@@ -16,6 +16,43 @@ def execute(a):
     cmd = a.command
     action = a.action
     key = a.key
+    if cmd == "solar":
+        from .solar_worker import command
+
+        return command(action or "status", key, json.loads(a.params), a.refresh)
+    if cmd == "research" and action == "status":
+        from .research_report import snapshot
+
+        return snapshot()
+    if cmd == "research" and action == "fit":
+        from .vetting import search
+
+        if not key or not 1 <= len(a.files) <= 4:
+            raise ValueError("Expected a TIC and one to four cached sectors")
+        tic, sectors = int(key), [int(n) for n in a.files]
+        params = json.loads(a.params)
+        if not isinstance(params, dict) or set(params) - {
+            "grid",
+            "holdout",
+            "minimum_days",
+            "maximum_days",
+        }:
+            raise ValueError("Use grid, holdout, minimum_days or maximum_days")
+        holdout = params.get("holdout")
+        if (
+            tic <= 0
+            or min(sectors) <= 0
+            or (holdout is not None and (type(holdout) is not int or holdout <= 0))
+        ):
+            raise ValueError("Use positive integer TIC and sector numbers")
+        return search(
+            tic,
+            sectors,
+            params.get("minimum_days", 1.0),
+            params.get("maximum_days", 10.0),
+            holdout,
+            grid=params.get("grid", "full"),
+        )
     if cmd == "local":
         from . import local_models
 
@@ -156,16 +193,27 @@ def execute(a):
 
 
 def main():
+    # These commands have their own option sets and can also run as modules.
+    if sys.argv[1:2] == ["distant"]:
+        from . import distant_worker
+
+        return distant_worker.main(sys.argv[2:])
+    if sys.argv[1:2] == ["observe"]:
+        from . import observing
+
+        return observing.main(sys.argv[2:])
     p = argparse.ArgumentParser(
         prog="kepler",
         description="Local astronomical research workstation",
-        epilog="Actions: auto start/status/pause/resume/retry/tick | sources list | data search/download/import/list | object inspect | parallax period/reconstruct/validate | transit search/vet | track detect/identify | anomaly scan | flare scan | campaign create/list/run/status/pause/resume/cancel/review | experiment history/show/run | benchmark run | report export",
+        epilog="Actions: distant status/pilot/tick/local/pause/resume | observe --help | solar start/pause/status/history/tick/watch/scan/recover/cached/inspect/calibrate/benchmark/fit/show/retry | research status/fit | auto start/status/pause/resume/retry/tick | sources list | data search/download/import/list | object inspect | parallax period/reconstruct/validate | transit search/vet | track detect/identify | anomaly scan | flare scan | campaign create/list/run/status/pause/resume/cancel/review | experiment history/show/run | benchmark run | report export",
     )
     p.add_argument(
         "command",
         nargs="?",
         default="desktop",
         choices=[
+            "solar",
+            "research",
             "local",
             "auto",
             "atlas",

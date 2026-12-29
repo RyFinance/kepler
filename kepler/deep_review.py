@@ -46,12 +46,14 @@ def plan(db):
     jobs = []
     for tic, rows in groups.items():
         choices = {}
-        for size in (2, 3, 4):
-            for obs in combinations(rows, size):
-                # Limit phase drift and the span of the joint period grid.
-                if obs[-1][0] - obs[0][0] > 4 or obs[-2][0] - obs[0][0] > 3:
-                    continue
-                choices[tuple(r[1] for r in obs)] = obs
+        # At most four adjacent sector numbers can follow the first.
+        # Avoid enumerating millions of distant combinations on long histories.
+        for i, first in enumerate(rows):
+            neighbors = [obs for obs in rows[i + 1 : i + 5] if obs[0] - first[0] <= 4]
+            for size in (1, 2, 3):
+                for tail in combinations(neighbors, size):
+                    obs = (first, *tail)
+                    choices[tuple(r[1] for r in obs)] = obs
         for obs in choices.values():
             priority = (
                 -len(obs),
@@ -73,6 +75,25 @@ def plan(db):
             yield key, args
 
 
+def with_double_periods(db):
+    """Revisit alternating depths using the training fit alone to set a narrow band."""
+    periods = dict(
+        db.execute("""SELECT key,json_extract(data,'$.fit.period_d')
+        FROM deep_reviews WHERE key GLOB 'v1/1.0/10.0/*' AND state!='error'
+        AND json_extract(data,'$.fit.events')>=6
+        AND json_extract(data,'$.fit.odd_even_z')>4
+        AND json_extract(data,'$.fit.period_d') BETWEEN 1 AND 10""")
+    )
+    for key, args in plan(db):
+        yield key, args
+        if key in periods and len(args["sectors"]) >= 2:
+            period = 2 * periods[key]
+            yield (
+                "double/" + key,
+                dict(args, minimum_days=0.99 * period, maximum_days=1.01 * period),
+            )
+
+
 def queue(db):
     initialize(db)
     saved = {
@@ -81,17 +102,42 @@ def queue(db):
             "SELECT key,state,attempts,updated FROM deep_reviews"
         )
     }
+    # One extra attempt for fits rejected by the old time-span limit. Keep
+    # attempt counts intact. The new error message cannot trigger another retry.
+    sparse = {
+        key
+        for (key,) in db.execute("""SELECT key FROM deep_reviews
+        WHERE state='error' AND json_type(data,'$.sparse_training')='object'""")
+    }
+    retry_span = {
+        key
+        for (key,) in db.execute("""SELECT key FROM deep_reviews WHERE state='error'
+        AND json_extract(data,'$.error') LIKE 'Use non-overlapping sectors spanning up to 125 days.%'""")
+    }
     pending = []
     total = 0
-    for key, args in plan(db):
+    for key, args in with_double_periods(db):
         total += 1
         state, tries, updated = saved.get(key, ("", 0, 0))
-        if not state or (
-            state == "error" and tries < 3 and time.time() - updated >= tries * 1800
+        if (
+            not state
+            or key in retry_span
+            or (
+                state == "error"
+                and key not in sparse
+                and tries < 3
+                and time.time() - updated >= tries * 1800
+            )
         ):
             pending.append((tries, key, args))
     # Interleave the two bands for each star and advance past broken input.
-    pending.sort(key=lambda row: (row[0], len(row[2]["sectors"]) == 1))
+    pending.sort(
+        key=lambda row: (
+            row[0],
+            row[1].startswith("double/"),
+            len(row[2]["sectors"]) == 1,
+        )
+    )
     return total, pending
 
 
@@ -100,6 +146,8 @@ def classify(result, stellar_periods=(), *, same_sector=False):
     test = result["holdout"]
     fit = result["fit"]
     if test["state"] != "Repeat to inspect":
+        if result.get("biweight_sectors"):
+            return "inconclusive"
         return "weak" if test["state"] == "Weak at fixed times" else "inconclusive"
     reasons = list(test["warnings"])
     if any(
@@ -170,9 +218,20 @@ async def run_job(call, job, identifier=None):
             }
         result["stellar_periods"] = periods
         state = classify(result, periods.values())
+        if key.startswith("double/"):
+            result["parent_search"] = key.removeprefix("double/")
+            if state in ("inspect", "caution"):
+                result["cautions"].append(
+                    "Double-period refit uses a previously tested sector. Check for an eclipsing binary and verify on new data."
+                )
+                state = "caution"
     except Exception as exc:
         state = "error"
         result = {"error": str(exc)[:200]}
+        from .vetting import SparseTraining
+
+        if isinstance(exc, SparseTraining):
+            result["sparse_training"] = exc.coverage
     result["request"] = args
     if identifier is not None:
         result["instance"] = identifier
@@ -215,7 +274,7 @@ async def run_job(call, job, identifier=None):
 
 
 def summary(db):
-    from . import split_review
+    from . import calibration, split_review
 
     initialize(db)
     groups = dict(db.execute("SELECT state,count(*) FROM deep_reviews GROUP BY state"))
@@ -237,7 +296,18 @@ def summary(db):
         lines.append(
             f"TIC {tic} · fitted sectors {sectors} → S{t['sector']} · {x['fit']['period_d']:.6f} days · {t['depth'] * 1e6:.0f} ppm · verify host and catalog"
         )
+    for (
+        tic,
+        period,
+        sector,
+    ) in db.execute("""SELECT tic,json_extract(data,'$.fit.period_d'),
+            json_extract(data,'$.holdout.sector') FROM deep_reviews
+            WHERE key GLOB 'double/*' AND state='caution' ORDER BY updated DESC LIMIT 5"""):
+        lines.append(
+            f"Double-period match · TIC {tic} · {period:.6f} d · S{sector} previously checked · verify host and binary risk"
+        )
     lines.extend(split_review.summary(db))
+    lines.extend(calibration.summary(db))
     return lines
 
 

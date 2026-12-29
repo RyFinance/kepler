@@ -35,10 +35,11 @@ def save_followup(text):
 
 def capture():
     with a.db() as db:
-        db.execute("BEGIN IMMEDIATE")
         db.execute(
             "CREATE TABLE IF NOT EXISTS survey_reports (created INTEGER PRIMARY KEY, totals TEXT, body TEXT)"
         )
+        # Read the large snapshot without serializing all survey writers.
+        db.execute("BEGIN")
         previous = db.execute(
             "SELECT created, totals FROM survey_reports ORDER BY created DESC LIMIT 1"
         ).fetchone()
@@ -96,7 +97,7 @@ def capture():
                 "SELECT count(*),coalesce(sum(bytes),0) FROM retired_plots"
             ).fetchone()
             lines += [
-                f"Cache cleanup · {count:,} verified outputs removed ({size / a.GIB:.2f} GiB gross). Original photometry retained.",
+                f"Cache cleanup · {count:,} verified outputs removed ({size / a.GIB:.2f} GiB gross).",
                 "",
             ]
         for tic, sector, period, depth, peaks in db.execute("""
@@ -113,6 +114,20 @@ def capture():
         ).fetchone()
         if review:
             lines += ["", json.loads(review[0])]
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        latest = db.execute(
+            "SELECT created FROM survey_reports ORDER BY created DESC LIMIT 1"
+        ).fetchone()
+        if latest and now < latest[0] + INTERVAL:
+            return
+        review_now = db.execute(
+            "SELECT value FROM auto_settings WHERE key='mcp_review'"
+        ).fetchone()
+        if review_now and review_now != review:
+            if review:
+                lines.pop()
+            lines.append(json.loads(review_now[0]))
         db.execute(
             "INSERT INTO survey_reports VALUES(?,?,?)",
             (
@@ -148,6 +163,8 @@ def search_log(db, focus=False):
         result = json.loads(raw)
         request = result["request"]
         training = ", ".join(str(n) for n in request["sectors"])
+        if "parent_search" in result:
+            lines.append("Double-period refit · reused test sector")
         source = f"   ·   Search {result['instance']}" if "instance" in result else ""
         band = (
             f"   ·   {request['minimum_days']:g}–{request['maximum_days']:g} d"
@@ -158,7 +175,14 @@ def search_log(db, focus=False):
             f"{stamp(when)}   ·   TIC {tic}   ·   fit S{training} → test S{request['holdout']}{band}{source}"
         )
         if state == "error":
-            lines.append("Interrupted · " + result["error"])
+            lines.append(
+                (
+                    "Sparse training data · "
+                    if "sparse_training" in result
+                    else "Interrupted · "
+                )
+                + result["error"]
+            )
         else:
             test = result["holdout"]
             fit = result["fit"]
@@ -217,6 +241,7 @@ def page():
     from PySide6 import QtCore
     from PySide6 import QtWidgets as W
 
+    from . import calibration
     from .desktop import btn, label, panel
 
     mode = W.QComboBox()
@@ -226,6 +251,8 @@ def page():
             "Recent searches",
             "Matches and errors",
             "Single-sector screens",
+            "Filter calibration",
+            "Repeat evidence",
         ]
     )
     dates = W.QComboBox()
@@ -233,8 +260,42 @@ def page():
     body.setReadOnly(True)
     body.setMinimumHeight(280)
 
+    def toggle():
+        calibration.configure(not a.get("calibration_enabled", False))
+        display()
+
+    control = btn("Start calibration", toggle)
+
     def display():
         dates.setVisible(mode.currentIndex() == 0)
+        control.setVisible(mode.currentIndex() == 4)
+        if mode.currentIndex() == 5:
+            from . import repeat_review
+
+            with a.db() as db:
+                body.setPlainText(repeat_review.report(db))
+            return
+        if mode.currentIndex() == 4:
+            control.setText(
+                "Pause calibration"
+                if a.get("calibration_enabled")
+                else "Start calibration"
+            )
+            with a.db() as db:
+                lines = calibration.summary(db) or ["Calibration has not started."]
+            body.setPlainText(
+                "\n".join(
+                    lines
+                    + [
+                        "",
+                        "Idle All periods and Long workers test synthetic dips on copies of cached light curves.",
+                        "Each round compares filters on 24 stars, then checks a challenger on 64 different stars.",
+                        "A pass allows extra fits on weak variable stars. Original scores and alerts stay unchanged.",
+                        "Pause stops new trials and extra fits after work in progress. The main survey stays on its own schedule.",
+                    ]
+                )
+            )
+            return
         if mode.currentIndex():
             with a.db() as db:
                 body.setPlainText(
@@ -290,6 +351,7 @@ def page():
         panel(
             mode,
             dates,
+            control,
             btn(
                 "Copy view",
                 lambda: W.QApplication.clipboard().setText(body.toPlainText()),
@@ -306,6 +368,56 @@ def page():
     return widget
 
 
+def study_result(decision):
+    totals = decision["totals"]
+    base = totals["241"]
+    lines = [
+        f"Previous round · {decision['valid']} usable stars · selected {decision['winner']} · "
+        f"baseline recovered {base['recovered']} · {base['review']} passed review"
+    ]
+    for arm, test in decision["tests"].items():
+        score = totals[arm]
+        flags = [
+            name
+            for key, name in [
+                ("control", "inverted"),
+                ("wrong", "wrong period"),
+                ("unmodified", "unchanged input"),
+            ]
+            if score[key] > base[key]
+        ]
+        if not test["efficient"]:
+            flags.append("CPU")
+        if decision["errors"]:
+            flags.append("missing results")
+        change = (
+            f"{(score['recovered'] / base['recovered'] - 1):+.1%}"
+            if base["recovered"]
+            else "no baseline recoveries"
+        )
+        lines.append(
+            f"{arm} · recovered {score['recovered']} ({change}) · {score['review']} passed review"
+            + (" · caution on " + ", ".join(flags) if flags else "")
+        )
+    return lines
+
+
+def release_rate(db, release, now):
+    # Use the same definition in both hours. The queue records attempt time.
+    elapsed = max(0, now - release["at"])
+    start = max(now - 3600, release["at"])
+    done = db.execute(
+        """SELECT count(*) FROM auto_queue WHERE state='done'
+        AND unixepoch(attempted)>=? AND unixepoch(attempted)<?""",
+        (start, now),
+    ).fetchone()[0]
+    baseline = release["baseline"]
+    goal = 2 * baseline + 1
+    if elapsed < 3600:
+        return f"0.2 survey · {done:,} successful starts in {elapsed // 60} min · waiting for a full hour · prior {baseline:,}/h · target {goal:,}/h"
+    return f"0.2 survey · {done:,} successful starts in last hour · prior {baseline:,}/h · target {goal:,}/h"
+
+
 def health():
     """Update the current report even if downloads, MCP or the survey are resting."""
     state = a.storage_status()
@@ -316,12 +428,20 @@ def health():
         mode = "Paused by user"
     elif reason:
         mode = "Resting · " + reason
+    elif a.get("downloads_paused", False) and a.get("cache_sweep", False):
+        from . import triage
+
+        mode = triage.progress(a.reader())
     elif state["storage_limit"]:
-        mode = "Storage limit · checks and downloads waiting"
+        mode = "Storage limit · intake paused"
     elif wait:
         mode = "Cached review only · " + wait
-    elif a.active():
-        mode = "Scanning"
+    elif (
+        running := a.reader()
+        .execute("SELECT count(*) FROM auto_queue WHERE state='running'")
+        .fetchone()[0]
+    ):
+        mode = f"Scanning · {running} observations in progress"
     else:
         mode = "Enabled · waiting for next scan"
     free = state["disk_headroom_gib"]
@@ -330,15 +450,133 @@ def health():
         mode,
         f"Reserve {state.get('reserve_gib', 10):g} GiB · margin {free:.2f} GiB · growth budget left {state['growth_headroom_gib']:.2f} GiB",
     ]
-    if (plan := a.get("runway")) and plan["until"] > time.time():
+    from . import runway
+
+    queued, hourly, goal = runway.capacity(a.reader())
+    text.append(
+        f"Survey queue · {queued:,} queued · peak {hourly:,}/hour over the last day · seven-day target {goal:,}"
+    )
+    db = a.reader()
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='recycled_curves'"
+    ).fetchone():
+        copies, space = db.execute(
+            "SELECT count(*),coalesce(sum(bytes),0) FROM recycled_curves WHERE restored IS NULL"
+        ).fetchone()
         text.append(
-            f"Weekly pacing · {plan['seconds']} seconds between new observations across all scanners · through {stamp(plan['until'])}"
+            f"Recycled {copies:,} old TESS downloads · {space / a.GIB:.2f} GiB · reopen online with checksum verification"
         )
-    if wait and enabled:
+    release = a.get("release_02")
+    if release:
+        text.append(release_rate(db, release, int(time.time())))
+    cycle = a.get("cleanup_stats")
+    stream = a.get("stream_pipeline", False)
+    if stream and a.get("adaptive_workers", False):
+        from . import fleet
+
+        snapshot = fleet.report()
+        workers = [w for w in snapshot["workers"] if w["state"] == "active"]
+        healthy = sum(w["healthy"] for w in workers)
+        text.append(
+            f"Stellar workers · {healthy}/{len(workers)} healthy · {snapshot['recovered']} abandoned scans recovered"
+        )
+        checks = snapshot["checks"]
+        text.append(
+            f"Fixed-time sector checks · {checks.get('repeat', 0)} preliminary repeats · {checks.get('caution', 0)} cautions · {checks.get('pending', 0)} pending · {snapshot['anomaly_screens']} anomaly screens"
+        )
+        validation = snapshot["repeat_validation"]
+        text.append(
+            f"Additional repeat checks · {validation.get('caution', 0)} cautions · {validation.get('inspect', 0)} for inspection · {validation.get('pending', 0)} pending"
+        )
+        if a.get("flag_review"):
+            screened, total = db.execute("""
+                SELECT count(m.fit),count(*) FROM auto_queue q
+                LEFT JOIN mcp_screens m ON m.fit=json_extract(q.result,'$.transit')
+                WHERE q.state='done' AND json_extract(q.result,'$.review')=1""").fetchone()
+            text.append(
+                f"Transit flags · {screened}/{total} screened · cross-sector tests use cached observations"
+            )
+        if stats := snapshot["sweep"]:
+            text.append(
+                f"Lossless compression · {stats['verified']} verified · {stats['saved_bytes'] / 1e6:.1f} MB saved · {stats['errors']} errors since upgrade"
+            )
+    helpers = None if stream else a.get("helper_budget")
+    if helpers is not None:
+        text.append(
+            f"Extra scanner target · {helpers} · specialists managed separately"
+        )
+    recent = a.get("recent_compression_stats")
+    if recent and 0 <= time.time() - recent["at"] < 600:
+        text.append(
+            f"Recent compression · {recent['compressed']} of {recent['checked']} files · "
+            f"{recent['saved_bytes'] / 1024**2:.1f} MiB reclaimed · {recent['errors']} errors"
+        )
+    limit = None if stream else a.scan_limit(state, cycle or {})
+    trial = a.trial_limit(None, a.get("scan_trial"), time.time())
+    if trial is not None:
+        text.append(
+            f"Concurrency experiment · up to {trial} scans within storage limits"
+        )
+    if limit is not None:
+        text.append(
+            f"Storage pacing · {limit} concurrent scan slots · cached checks remain subject to resource limits"
+        )
+    if cycle:
+        age = max(0, int(time.time() - cycle["at"]))
+        text.append(
+            f"Cleanup {age}s ago · {cycle['size']:.2f} GiB budget usage · "
+            f"{cycle['released']:.2f} GiB retired in last hour · "
+            f"{cycle['net']:+.2f} GiB net since {cycle['minutes']} min ago"
+        )
+        if "allocated" in cycle:
+            text.append(
+                f"Disk allocation {cycle['allocated']:.2f} GiB · measured {max(0, int(time.time() - cycle['measured_at']))}s ago"
+            )
+        if "inflow" in cycle:
+            text.append(
+                f"Approx. {cycle['inflow']:.2f} GiB in · {cycle['outflow']:.2f} GiB out over the same interval"
+            )
+    replay = a.get("local_replay_stats")
+    if replay and time.time() - replay["at"] < 300:
+        text.append(
+            f"Last local replay batch · up to {replay['width']} workers · {replay['bytes'] / 1024**2:.1f} MiB released in {replay['seconds']:.1f}s"
+        )
+    if a.get("specialists_enabled"):
+        from . import specialists
+
+        text.extend(specialists.summary(db))
+        from . import centroid
+
+        text.extend(centroid.summary(db))
+        from . import timing
+
+        text.extend(timing.summary(db))
+    from . import stage_metrics
+
+    text.extend(stage_metrics.lines(db))
+    progress = a.get("research_progress", {})
+    if a.get("adaptive_research") and progress:
+        text.append(
+            f"Adaptive studies · {progress['message']} · {max(0, int(time.time() - progress['at']))}s ago"
+        )
+        for family, run in progress["studies"].items():
+            spec = run["spec"]
+            text.append(
+                f"{family.title()} · {spec['phase']} {run['num']} · {run['count']}/{spec['size']} · {run['errors']} errors · supplemental rollout {spec['rollout']}%"
+            )
+            text.append(
+                "Recoveries so far · "
+                + " · ".join(
+                    f"{w} bins {v['recovered']}" for w, v in run["totals"].items()
+                )
+            )
+            if run.get("previous"):
+                text.extend(study_result(run["previous"]))
+    if wait and enabled and not a.get("downloads_paused", False):
         text.append(
             "Downloads resume automatically when there is room. No queued work is discarded."
         )
-    if enabled and not reason:
+    if enabled and not reason and not stream:
         last = a.get("review_success", 0)
         if a.get("review_failed") or (last and time.time() - last > 1200):
             text.append(
@@ -371,14 +609,40 @@ def run_timer():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        capture()
-        health()
-        from . import retention, runway
+        import sqlite3
+
+        try:
+            capture()
+            health()
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 255 not in (
+                sqlite3.SQLITE_BUSY,
+                sqlite3.SQLITE_LOCKED,
+            ):
+                raise
+            print("Survey writer busy, retrying report next tick")
+            return
+        if a.get("stream_pipeline", False) or (
+            a.get("downloads_paused", False) and a.get("cache_sweep", False)
+        ):
+            from . import instances
+
+            if a.get("enabled") and not a.pace()[1]:
+                instances.ensure_running()
+                from . import repeat_review
+
+                repeat_review.tick()
+                if a.get("stream_pipeline", False):
+                    from . import flag_review, result_archive
+
+                    result_archive.sweep()
+                    flag_review.review()
+            return
+        from . import runway
 
         if a.get("enabled") and not a.pace()[1]:
             try:
-                runway.configure()
-                retention.batch(limit=4)
+                runway.schedule()
             except (OSError, ValueError) as exc:
                 print("Cache maintenance skipped", str(exc)[:160])
         if not a.get("enabled") or a.pace()[1] or a.storage_limit():
@@ -387,9 +651,22 @@ def run_timer():
         from . import binaries, instances, qlp, split_review
 
         instances.ensure_running()
+        from . import centroid, timing
+
+        try:
+            timing.run()
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            print("Timing pilot deferred", str(exc)[:150])
+        try:
+            centroid.run()
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            print("Centroid pilot deferred", str(exc)[:150])
         with a.db() as db:
             binaries.advance(db)
             binaries.apply(db)
+        from . import nearby_eb
+
+        nearby_eb.advance()
         if split_review.follow_one() is None:
             qlp.follow_one()
 

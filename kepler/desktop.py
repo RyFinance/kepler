@@ -209,6 +209,8 @@ class Workstation(W.QMainWindow):
             ("Autonomy", "⌘4"),
             ("Reports", "⌘5"),
             ("Instances", "⌘6"),
+            ("Solar System", "⌘7"),
+            ("Outer sky", "⌘9"),
             ("Guide", "⌘/"),
         ]:
             b = btn(name, lambda key=name: self.navigate(key))
@@ -276,13 +278,39 @@ class Workstation(W.QMainWindow):
         self.history.itemClicked.connect(lambda a: self.open_run(a.data(Qt.UserRole)))
         self.console = W.QPlainTextEdit()
         self.console.setReadOnly(True)
+        self.console.setMaximumBlockCount(500)
+        self.older_runs = btn(
+            "Older", lambda: self.history_page(self._history_page + 1)
+        )
+        self.newer_runs = btn(
+            "Newer", lambda: self.history_page(self._history_page - 1)
+        )
+        self._history_page = 0
+        self._catalog_page = 0
+        self.next_targets = btn(
+            "Next", lambda: self.target_page(self._catalog_page + 1)
+        )
+        self.prev_targets = btn(
+            "Previous", lambda: self.target_page(self._catalog_page - 1)
+        )
+        for b in (
+            self.next_targets,
+            self.prev_targets,
+            self.older_runs,
+            self.newer_runs,
+        ):
+            b.hide()
+        self.targets.setUniformItemSizes(True)
+        self.history.setUniformItemSizes(True)
         self.console.setMaximumHeight(107)
         left = panel(
             self.find,
             self.targets,
+            row(self.prev_targets, self.next_targets),
             row(btn("Retrieve", self.download), btn("Sources", self.atlas)),
             label("EXPERIMENT HISTORY", "heading"),
             self.history,
+            row(self.newer_runs, self.older_runs),
             label("EXECUTION LOG", "heading"),
             self.console,
         )
@@ -355,7 +383,9 @@ class Workstation(W.QMainWindow):
         self.action("Discovery", "Ctrl+3", self.discovery)
         self.action("Autonomy", "Ctrl+4", lambda: self.navigate("Autonomy"))
         self.action("Reports", "Ctrl+5", lambda: self.navigate("Reports"))
+        self.action("Outer sky", "Ctrl+9", lambda: self.navigate("Outer sky"))
         self.action("Instances", "Ctrl+6", lambda: self.navigate("Instances"))
+        self.action("Solar System", "Ctrl+7", lambda: self.navigate("Solar System"))
         self.action("Settings", "Ctrl+,", self.preferences)
         self.action("Reset research layout", "", self.reset_layout)
         self.action("Solar System and Milky Way", "Ctrl+U", self.universe)
@@ -379,6 +409,7 @@ class Workstation(W.QMainWindow):
         self.action("Add DAMIT ID", "", self.add_damit)
         self.action("Atlas • JPL orbit", "Ctrl+J", self.orbit)
         self.default_layout = self.research.saveState()
+        self.datasets = s.DatasetIndex()
         self.catalogue(self.settings.value("lastTarget", "eunomia"))
         self.refresh()
         if self.settings.contains("layout"):
@@ -418,6 +449,7 @@ class Workstation(W.QMainWindow):
                 instances.ensure_running()
             except Exception:
                 pass
+        if getattr(self, "last_running", 0) and not running:
             self.log("Discovery updated. Open Discovery to review the results.")
         self.last_running = running
 
@@ -443,6 +475,14 @@ class Workstation(W.QMainWindow):
         if name not in self.sections:
             if name == "3D Atlas":
                 page = self.scale_explorer = Universe(self)
+            elif name == "Outer sky":
+                from .distant_panel import OuterSky
+
+                page = OuterSky()
+            elif name == "Solar System":
+                from .solar_panel import SolarPanel
+
+                page = SolarPanel()
             elif name == "Instances":
                 from .instance_page import Instances
 
@@ -550,51 +590,72 @@ class Workstation(W.QMainWindow):
         self.console.appendPlainText(txt)
         self.statusBar().showMessage(txt, 10000)
 
+    PAGE = 250
+
     def filter(self, t):
-        for j in range(self.targets.count()):
-            a = self.targets.item(j)
-            a.setHidden(t.lower() not in a.text().lower())
+        term = t.casefold()
+        self._filtered = [
+            key
+            for key, name in self._names.items()
+            if term in name.casefold() or term in key.casefold()
+        ]
+        self.target_page(0, getattr(self, "k", None), activate=False)
 
     def catalogue(self, selected=None):
+        # Share the header index with Discovery. Qt only owns one page.
+        self._cached = {k: a["name"] for k, a in self.datasets.refresh().items()}
+        self._names = {**s.NAMES, **self._cached}
+        self._filtered = list(self._names)
+        if self.find.text():
+            self.filter(self.find.text())
+        page = (
+            self._filtered.index(selected) // self.PAGE
+            if selected in self._filtered
+            else 0
+        )
+        self.target_page(page, selected)
+
+    def target_page(self, page, selected=None, activate=True):
+        self._catalog_page = max(0, page)
+        start = self._catalog_page * self.PAGE
+        keys = self._filtered[start : start + self.PAGE]
+        self.prev_targets.setVisible(start > 0)
+        self.next_targets.setVisible(start + len(keys) < len(self._filtered))
         self.targets.blockSignals(True)
         self.targets.clear()
-        data = s.dataset_headers()
-        for key, name in {**s.NAMES, **{k: a["name"] for k, a in data.items()}}.items():
+        for key in keys:
+            cached = key in self._cached
             a = item(
                 self.targets,
-                ("●   " if key in data else "↓   ") + name,
+                ("●   " if cached else "↓   ") + self._names[key],
                 key,
-                "Cached" if key in data else "Retrieve from public archive",
+                "Cached" if cached else "Retrieve from public archive",
             )
-            if key in data:
-                a.setForeground(QColor("#c3d8e8"))
-            else:
-                a.setForeground(QColor("#8393a2"))
-        self.targets.blockSignals(False)
-        self.filter(self.find.text())
+            a.setForeground(QColor("#c3d8e8" if cached else "#8393a2"))
+        self.targets.blockSignals(not activate)
         self.targets.setCurrentRow(
-            next(
-                (
-                    i
-                    for i in range(self.targets.count())
-                    if self.targets.item(i).data(Qt.UserRole) == selected
-                ),
-                0,
-            )
+            keys.index(selected) if selected in keys else (0 if activate else -1)
         )
+        self.targets.blockSignals(False)
 
     def refresh(self):
-        headers = s.run_headers(getattr(self, "_history_row", 0))
-        if not headers:
-            return
-        for index, (_, rid, name, engine, model, started) in enumerate(headers):
+        self.history_page(0)
+
+    def history_page(self, page):
+        self._history_page = max(0, page)
+        headers = s.run_headers(
+            limit=self.PAGE + 1, offset=self._history_page * self.PAGE
+        )
+        self.older_runs.setVisible(len(headers) > self.PAGE)
+        self.newer_runs.setVisible(self._history_page > 0)
+        self.history.clear()
+        for _, rid, name, engine, model, started in headers[: self.PAGE]:
             entry = W.QListWidgetItem(
                 f"{name}\n{model or engine.title()}  ·  {started[11:16]}"
             )
             entry.setData(Qt.UserRole, rid)
             entry.setToolTip(rid + " UTC")
-            self.history.insertItem(index, entry)
-        self._history_row = headers[0][0]
+            self.history.addItem(entry)
 
     def select(self, a):
         if not a:

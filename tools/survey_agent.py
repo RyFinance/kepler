@@ -4,6 +4,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 FIELDS = "--fields" in sys.argv
@@ -11,6 +12,15 @@ LABEL = "org.keplerresearch.fields" if FIELDS else "org.keplerresearch.survey"
 REPORTS = "--reports" in sys.argv
 if REPORTS:
     LABEL = "org.keplerresearch.reports"
+CLEANUP = "--cleanup" in sys.argv
+if CLEANUP:
+    LABEL = "org.keplerresearch.cleanup"
+RESEARCH = "--research" in sys.argv
+if RESEARCH:
+    LABEL = "org.keplerresearch.research"
+DISTANT = "--distant" in sys.argv
+if DISTANT:
+    LABEL = "org.keplerresearch.distant"
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN = f"gui/{os.getuid()}"
 PLIST = Path.home() / "Library" / "LaunchAgents" / (LABEL + ".plist")
@@ -43,20 +53,37 @@ def configure(action):
         job = dict(
             Label=LABEL,
             WorkingDirectory=str(ROOT),
-            ProgramArguments=[sys.executable, "-m", "kepler.survey_reports"]
+            ProgramArguments=[sys.executable, "-m", "kepler.distant_worker", "tick"]
+            if DISTANT
+            else [sys.executable, "-u", "-m", "kepler.research"]
+            if RESEARCH
+            else [sys.executable, "-u", "-m", "kepler.cycle"]
+            if CLEANUP
+            else [sys.executable, "-m", "kepler.survey_reports"]
             if REPORTS
             else [sys.executable, "-m", "kepler.field_worker"]
             if FIELDS
             else [sys.executable, "-m", "kepler.cli", "auto", "tick"],
-            StartInterval=300 if REPORTS else 60,
+            StartInterval=900 if DISTANT else 60 if RESEARCH else 30 if CLEANUP else 300 if REPORTS else 60,
             RunAtLoad=True,
-            ProcessType="Background",
-            Nice=10,
+            # Background disk throttling can stall readers for minutes and pin the WAL.
+            # Keep the nice CPU priority, but allow SQLite reads to finish promptly.
+            ProcessType="Standard",
+            Nice=2 if CLEANUP else 10,
             EnvironmentVariables=env,
         )
         PLIST.parent.mkdir(parents=True, exist_ok=True)
         PLIST.write_bytes(plistlib.dumps(job))
-        subprocess.run(["launchctl", "bootstrap", DOMAIN, str(PLIST)], check=True)
+        # bootout may still be unregistering the previous process.
+        for attempt in range(5):
+            result = subprocess.run(
+                ["launchctl", "bootstrap", DOMAIN, str(PLIST)], capture_output=True
+            )
+            if not result.returncode:
+                break
+            if attempt == 4 or result.returncode != 5:
+                raise RuntimeError(result.stderr.decode(errors="replace"))
+            time.sleep(0.5 * (attempt + 1))
 
 
 if __name__ == "__main__":

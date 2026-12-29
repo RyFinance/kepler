@@ -1,17 +1,15 @@
-"""Stage verified TESS observations and spread downloads over an unattended run."""
+"""Keep a rolling queue of verified TESS observation IDs without rate limiting."""
 
-import json
 import math
+import os
 import random
 import re
+import subprocess
+import sys
 import time
 from collections import defaultdict
 
 from . import store as s
-
-WEEK = 7 * 86400
-# Includes photometry and both analysis products. Recalculate from free space as we go.
-BYTES_PER_TARGET = 8.5 * 1024**2
 
 
 def candidates(db, manifests, catalog, limit):
@@ -24,9 +22,12 @@ def candidates(db, manifests, catalog, limit):
         sector,
         pc,
         flag,
-    ) in db.execute("""SELECT tic,sector,json_extract(target,'$.pc'),
+    ) in db.execute(
+        """SELECT tic,sector,json_extract(target,'$.pc'),
          json_extract(result,'$.review') OR coalesce(json_extract(result,'$.unmatched'),0)>0
-         FROM auto_queue"""):
+         FROM auto_queue WHERE state='done' OR sector BETWEEN ? AND ?""",
+        (min(manifests, default=0), max(manifests, default=0)),
+    ):
         queued[tic].add(sector)
         if pc is not None:
             distances[tic] = pc
@@ -39,11 +40,26 @@ def candidates(db, manifests, catalog, limit):
                 "SELECT tic FROM split_reviews WHERE state='recheck'"
             )
         )
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='recycled_curves'"
+    ).fetchone():
+        excluded = {
+            t
+            for (t,) in db.execute(
+                "SELECT DISTINCT tic FROM recycled_curves WHERE restored IS NULL"
+            )
+        }
+    else:
+        excluded = set()
     available = defaultdict(list)
     for sector, text in manifests.items():
         pattern = rf"tess\d{{13}}-s{sector:04d}-(\d{{16}})-\d{{4}}-s_lc\.fits"
         for tic in sorted(set(map(int, re.findall(pattern, text)))):
-            if tic not in catalog and sector not in queued.get(tic, ()):
+            if (
+                tic not in excluded
+                and tic not in catalog
+                and sector not in queued.get(tic, ())
+            ):
                 available[tic].append(sector)
 
     rng = random.Random(1977)
@@ -84,7 +100,7 @@ def candidates(db, manifests, catalog, limit):
     return rows
 
 
-def stage(catalog, refs, limit=6000):
+def stage(catalog, refs, limit=6000, *, sectors=None):
     from . import autonomy as a
 
     if not catalog or len(refs) != 2 or not 1 <= limit <= 15000:
@@ -94,7 +110,7 @@ def stage(catalog, refs, limit=6000):
     sources = {}
     for rec in s.listing("tess-index"):
         m = re.search(r"tesscurl_sector_(\d+)_lc\.sh$", rec["source"])
-        if m:
+        if m and (sectors is None or int(m[1]) in sectors):
             sources.setdefault(int(m[1]), rec)
     manifests = {n: s.blob(rec).read_text() for n, rec in sources.items()}
     rows = candidates(a.reader(), manifests, catalog, limit)
@@ -115,28 +131,6 @@ def stage(catalog, refs, limit=6000):
     return batch, count
 
 
-def interval(plan, now):
-    """Bound total throughput across all processes, including after a restart."""
-    if not plan or plan["until"] <= now:
-        return 0
-    return max(0, min(plan["until"], plan["next"]) - now)
-
-
-def reserve(db, now):
-    """Only call inside the transaction claiming a nonempty queue row."""
-    row = db.execute("SELECT value FROM auto_settings WHERE key='runway'").fetchone()
-    if not row:
-        return True
-    plan = json.loads(row[0])
-    if plan["until"] <= now:
-        return True
-    if interval(plan, now):
-        return False
-    plan["next"] = now + plan["seconds"]
-    db.execute("UPDATE auto_settings SET value=? WHERE key='runway'", (s.dumps(plan),))
-    return True
-
-
 def prioritize(db):
     """Move unclaimed observations of newly flagged stars ahead of ordinary work."""
     db.execute("""UPDATE auto_queue AS w SET target=json_set(target,'$.priority',json('true'))
@@ -149,42 +143,152 @@ def prioritize(db):
             AND tic IN (SELECT tic FROM split_reviews WHERE state='recheck')""")
 
 
-def configure(*, start=False):
+def capacity(db):
+    """Use the busiest observed hour of the last day for queue planning only."""
+    hourly = (
+        db.execute("""SELECT max(n) FROM (
+        SELECT count(*) n FROM auto_queue WHERE state='done'
+        AND unixepoch(attempted)>unixepoch()-86400 GROUP BY unixepoch(attempted)/3600)""").fetchone()[
+            0
+        ]
+        or 0
+    )
+    queued = db.execute(
+        "SELECT count(*) FROM auto_queue WHERE state IN ('waiting','retry')"
+    ).fetchone()[0]
+    return queued, hourly, max(6000, 168 * hourly)
+
+
+def configure():
     from . import autonomy as a
 
-    now = time.time()
-    plan = a.get("runway")
     with a.db() as db:
+        db.execute("DELETE FROM auto_settings WHERE key='runway'")
         prioritize(db)
-    if not start and (not plan or plan["until"] <= now):
-        return
-    until = now + WEEK if start else plan["until"]
-    status = a.storage_status()
-    room = min(status["disk_headroom_gib"], status["growth_headroom_gib"])
-    queued = (
-        a.reader()
-        .execute("SELECT count(*) FROM auto_queue WHERE state IN ('waiting','retry')")
-        .fetchone()[0]
-    )
-    budget = min(queued, int(max(0, room - 1) * a.GIB / BYTES_PER_TARGET))
-    if start and budget < 1:
-        raise ValueError("Insufficient storage or no queued observations")
-    seconds = max(1, math.ceil((until - now) / max(1, budget)))
-    with a.db() as db:
-        db.execute("BEGIN IMMEDIATE")
-        current = db.execute(
-            "SELECT value FROM auto_settings WHERE key='runway'"
-        ).fetchone()
-        if not start and (not current or json.loads(current[0])["until"] != until):
+        return capacity(db)
+
+
+def manifests(sectors):
+    """Fetch only missing SPOC file lists. Treat archive scripts as text."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import autonomy as a
+
+    existing = {rec["source"]: rec for rec in s.listing("tess-index")}
+
+    def fetch(n):
+        url = f"https://archive.stsci.edu/missions/tess/download_scripts/sector/tesscurl_sector_{n}_lc.sh"
+        if url in existing and (s.ROOT / existing[url]["sha256"]).exists():
             return
-        result = dict(
-            until=until,
-            seconds=seconds,
-            budget=budget,
-            next=now if start else json.loads(current[0])["next"],
+        if not a.get("enabled") or a.pace()[1] or a.storage_status()["download_wait"]:
+            return
+        rec = s.acquire("index", url)
+        if not re.search(
+            rf"tess\d{{13}}-s{n:04d}-\d{{16}}-\d{{4}}-s_lc\.fits",
+            s.blob(rec).read_text(),
+        ):
+            raise ValueError(f"No verified TESS products for sector {n}")
+        s.save(s.uid(), "tess-index", rec)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(fetch, sectors))
+
+
+def replenish(force=False):
+    """Queue a batch from a bounded group of adjacent sectors, resuming after restarts."""
+    from . import autonomy as a
+    from . import survey
+
+    queued, _, goal = capacity(a.reader())
+    if not force and (
+        queued >= goal
+        or not a.get("full_speed_refill")
+        or not a.get("enabled")
+        or time.time() < a.get("refill_after", 0)
+        or a.pace()[1]
+        or a.storage_status()["download_wait"]
+    ):
+        return 0
+    catalog, refs = survey.known()
+    return fill(catalog, refs, once=force)
+
+
+def fill(catalog, refs, once=False):
+    from . import autonomy as a
+
+    newest = max(
+        (
+            int(m[1])
+            for rec in s.listing("tess-index")
+            if (m := re.search(r"tesscurl_sector_(\d+)_lc\.sh$", rec["source"]))
+        ),
+        default=0,
+    )
+    top = a.get("refill_sector", newest)
+    if not newest:
+        raise ValueError("Fetch a TESS manifest first")
+    total = 0
+    while top > 0:
+        queued, _, goal = capacity(a.reader())
+        if not once and (
+            queued >= goal
+            or not a.get("enabled")
+            or not a.get("full_speed_refill")
+            or a.pace()[1]
+            or a.storage_status()["download_wait"]
+        ):
+            break
+        sectors = list(range(top, max(0, top - 5), -1))
+        if not once:
+            manifests(sectors)
+            if (
+                not a.get("enabled")
+                or a.pace()[1]
+                or a.storage_status()["download_wait"]
+            ):
+                break
+        limit = min(15000, max(6000 if once else 1, goal - queued))
+        batch, count = stage(catalog, refs, limit=limit, sectors=sectors)
+        total += count
+        print(s.now(), batch, count, queued + count, goal, flush=True)
+        if count < limit:
+            top -= 5
+        a.put(
+            refill_sector=top if top > 0 else newest,
+            refill_after=0 if top > 0 else time.time() + 21600,
         )
-        db.execute(
-            "INSERT OR REPLACE INTO auto_settings VALUES('runway',?)",
-            (s.dumps(result),),
-        )
-    return result
+        if once:
+            break
+    return total
+
+
+def schedule():
+    from . import autonomy as a
+    from .instances import lock
+
+    if a.get("downloads_paused", False):
+        return
+    queued, _, goal = configure()
+    if (
+        not a.get("full_speed_refill")
+        or queued >= goal
+        or time.time() < a.get("refill_after", 0)
+        or a.storage_status()["download_wait"]
+    ):
+        return
+    with lock("manifest-fill") as held:
+        if held:
+            with (s.ROOT / "refill.log").open("a") as log:
+                subprocess.Popen(
+                    [sys.executable, "-u", "-m", "kepler.runway"],
+                    pass_fds=(held.fileno(),),
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
+                    start_new_session=True,
+                )
+
+
+if __name__ == "__main__":
+    os.nice(12)
+    replenish()

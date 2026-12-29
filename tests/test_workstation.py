@@ -52,6 +52,7 @@ def test_fits(tmp_path):
 
 
 def test_failure_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(s, "ROOT", tmp_path)
     calls = []
 
     def broken(*a, **kw):
@@ -366,3 +367,49 @@ def test_instance_controls(cache, desktop, monkeypatch):
     assert "Short" in page.table.item(0, 0).text()
     desktop.nav["Research"].click()
     assert not page.timer.isActive()
+
+
+def test_discovery_large_catalog(cache, desktop, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    headers = {
+        f"tic-{i}": dict(id=f"id-{i}", name=f"TIC {i}", created="now", role="lc")
+        for i in range(70)
+    }
+    monkeypatch.setattr(desktop.datasets, "refresh", lambda: headers)
+    desktop.discovery()
+    d = desktop.discover
+    assert d.sources.count() == 32 and not d.selected() and not d.start.isEnabled()
+    d.select_page.click()
+    assert len(d.selected()) == 32 and d.start.isEnabled()
+    d.source_next.click()
+    assert not d.select_page.isEnabled()
+    d.sources.item(0).setCheckState(Qt.Checked)
+    assert len(d.selected()) == 32 and d.sources.item(0).checkState() == Qt.Unchecked
+    d.check(False)
+    d.sources.item(0).setCheckState(Qt.Checked)
+    d.source_search.setText("tic-69")
+    assert d.sources.count() == 1
+    d.sources.item(0).setCheckState(Qt.Checked)
+    assert d.selected() == ["id-32", "id-69"]
+    headers["tic-69"] = dict(headers["tic-69"], id="replacement")
+    d.load_sources()
+    assert d.sources.count() == 2
+    assert d.selected() == ["id-32", "id-69"]
+    d.source_search.clear()
+    d.source_next.click()
+    assert d.sources.item(0).checkState() == Qt.Checked
+    d.method.setCurrentText("Track")
+    assert not d.selected() and not d.start.isEnabled()
+
+
+def test_dataset_index_tracks_new_snapshots(cache):
+    index = s.DatasetIndex()
+    assert index.refresh()[cache["key"]]["id"] == cache["id"]
+    first = index.after
+    s.save("unrelated", "review", {})
+    index.refresh()
+    assert index.after == first
+    s.save("new", "dataset", {**cache, "id": "new"})
+    assert index.refresh() == s.dataset_headers()
+    assert index.headers[cache["key"]]["id"] == "new" and index.after > first

@@ -25,11 +25,22 @@ def test_kepler_protocol(tmp_path):
                 "fit_transits",
                 "inspect_field",
                 "survey_status",
+                "research_status",
                 "survey_rows",
                 "target_history",
                 "repeat_checks",
                 "check_transit",
             } and all(t.annotations.readOnlyHint for t in tools)
+            research = await client.call_tool("research_status", {})
+            assert research.structuredContent == dict(
+                study="benchmark", state="no local results"
+            )
+            assert not list(tmp_path.iterdir())
+            assert (
+                await client.call_tool(
+                    "research_status", {"study": "filters", "group": "long"}
+                )
+            ).isError
             status = await client.call_tool("survey_status", {})
             assert not status.isError and status.structuredContent["stars_scanned"] == 0
             assert (await client.call_tool("survey_rows", {"limit": 1000})).isError

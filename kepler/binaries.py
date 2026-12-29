@@ -13,11 +13,15 @@ class CatalogRows(HTMLParser):
     def __init__(self):
         super().__init__()
         self.tables = []
+        self.headers = []
         self.cell = None
 
     def handle_starttag(self, tag, attrs):
         if tag == "table":
             self.tables.append([])
+            self.headers.append([])
+        elif tag == "th" and self.tables:
+            self.cell = []
         elif tag == "tr" and self.tables:
             self.tables[-1].append([])
         elif tag == "td" and self.tables and self.tables[-1]:
@@ -28,8 +32,9 @@ class CatalogRows(HTMLParser):
             self.cell.append(text)
 
     def handle_endtag(self, tag):
-        if tag == "td" and self.cell is not None:
-            self.tables[-1][-1].append("".join(self.cell).strip())
+        if tag in ("th", "td") and self.cell is not None:
+            target = self.headers[-1] if tag == "th" else self.tables[-1][-1]
+            target.append("".join(self.cell).strip())
             self.cell = None
 
 
@@ -46,14 +51,48 @@ def periods(tic, html):
     parser = CatalogRows()
     parser.feed(html)
     values = []
-    for table in parser.tables:
+    explicitly_absent = False
+    for headers, table in zip(parser.headers, parser.tables):
+        if headers:
+            # The period and its uncertainty share a tooltip. Identify the
+            # visible P label, allowing an optional history column anywhere.
+            if not any("In catalog?" in title for title in headers):
+                continue
+            positions = []
+            for label in ("Signal", "In catalog?", "P [days]"):
+                found = [
+                    i for i, title in enumerate(headers) if title.startswith(label)
+                ]
+                if len(found) != 1:
+                    raise ValueError("Ambiguous binary catalog columns")
+                positions.append(found[0])
+            signal, member, days = positions
+        else:
+            # Original eight-cell layout without individually labelled columns.
+            signal, member, days = 0, 1, 4
         for row in table:
-            if len(row) == 8 and row[0].isdigit() and row[1] == "True":
-                period = float(row[4])
+            if not row:
+                continue
+            if (
+                headers
+                and len(row) == len(headers) + 1
+                and row[-1].lower() == "history"
+            ):
+                row = row[:-1]
+            if headers and (len(row) != len(headers) or not row[signal].isdigit()):
+                raise ValueError("Malformed binary catalog row")
+            if not headers and (len(row) != 8 or not row[signal].isdigit()):
+                continue
+            if row[member] == "True":
+                period = float(row[days])
                 if not math.isfinite(period) or period <= 0:
                     raise ValueError("Invalid binary period")
                 values.append(period)
-    if not values:
+            elif headers:
+                if row[member] != "False":
+                    raise ValueError("Unknown catalog membership")
+                explicitly_absent = True
+    if not values and not explicitly_absent:
         raise ValueError("No verified catalog periods")
     return values
 
@@ -79,7 +118,9 @@ def advance(db):
        tic INTEGER PRIMARY KEY, updated INTEGER, data TEXT)""")
     row = db.execute("""WITH leads AS (
         SELECT tic,0 priority FROM deep_reviews WHERE state='inspect'
-        UNION ALL SELECT tic,1 FROM split_reviews WHERE state='recheck')
+        UNION ALL SELECT tic,1 FROM deep_reviews WHERE key GLOB 'double/*'
+            AND state='caution' AND json_array_length(data,'$.cautions')=1
+        UNION ALL SELECT tic,2 FROM split_reviews WHERE state='recheck')
         SELECT l.tic FROM leads l LEFT JOIN binary_checks b ON b.tic=l.tic
         WHERE b.tic IS NULL OR b.updated<unixepoch()-CASE WHEN json_extract(b.data,'$.error') IS NULL
         THEN 2592000 ELSE 21600 END ORDER BY priority,l.tic LIMIT 1""").fetchone()

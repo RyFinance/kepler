@@ -126,12 +126,15 @@ def allowed():
 
 
 def attempt(run, low, tic, source_sector, split, prior):
-    meta = s.get(run, "run")
+    # A double-period search has its own key. Use its last training run for
+    # coordinates only and preserve the multi-sector prediction unchanged.
+    doubled = run.startswith("double/")
+    meta = s.get(run.split("/")[-2] if doubled else run, "run")
     info = meta["summary"]
     if meta["key"] != f"tic-{tic}-s{source_sector}":
         raise ValueError("Wrong source run")
     source = dict(split)
-    if abs(info["period_d"] / split["period_d"] - 1) < 0.005:
+    if not doubled and abs(info["period_d"] / split["period_d"] - 1) < 0.005:
         source.update(
             {
                 k: info[k]
@@ -186,13 +189,20 @@ def coverage(record, source):
 
 def follow_one():
     """One request per existing report cycle, honoring pause, per-star locks and retries."""
-    from . import instances
+    from . import deep_review, instances
 
     if not allowed():
         return
     with a.db() as db:
         initialize(db)
-        leads = db.execute("""SELECT r.run,r.low,r.tic,r.sector,r.data FROM split_reviews r
+        deep_review.initialize(db)
+        leads = db.execute("""SELECT r.key,json_extract(r.data,'$.request.minimum_days'),
+            r.tic,json_extract(r.data,'$.training[#-1]'),r.data FROM deep_reviews r
+          JOIN binary_checks b ON r.tic=b.tic WHERE r.key GLOB 'double/*' AND r.state='caution'
+          AND json_array_length(r.data,'$.cautions')=1
+          AND b.updated>=unixepoch()-2592000 AND json_array_length(b.data,'$.periods')=0
+          ORDER BY r.updated DESC""").fetchall()
+        leads += db.execute("""SELECT r.run,r.low,r.tic,r.sector,r.data FROM split_reviews r
           JOIN binary_checks b ON r.tic=b.tic WHERE r.state='recheck'
           AND b.updated>=unixepoch()-2592000 AND json_array_length(b.data,'$.periods')=0
           AND NOT EXISTS (SELECT 1 FROM split_followups f WHERE f.run=r.run AND f.low=r.low
@@ -226,7 +236,13 @@ def follow_one():
                 with a.db() as db:
                     db.execute(
                         "INSERT OR REPLACE INTO qlp_checks VALUES(?,?,?,?,?)",
-                        (run, low, sector, int(time.time()), s.dumps(result)),
+                        (
+                            run,
+                            low,
+                            sector,
+                            int(time.time()),
+                            s.dumps(dict(result, tic=tic)),
+                        ),
                     )
                 return result
 
@@ -239,7 +255,8 @@ def summary(db):
         tic,
         n,
         raw,
-    ) in db.execute("""SELECT r.tic,q.sector,q.data FROM qlp_checks q JOIN split_reviews r
+    ) in db.execute("""SELECT coalesce(r.tic,json_extract(q.data,'$.tic')),q.sector,q.data
+          FROM qlp_checks q LEFT JOIN split_reviews r
           ON q.run=r.run AND q.low=r.low WHERE q.sector>0 OR json_type(q.data,'$.error') IS NOT NULL
           ORDER BY q.updated DESC LIMIT 10"""):
         row = json.loads(raw)

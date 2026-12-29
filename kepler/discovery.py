@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtWidgets as W
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QColor
 
 from . import lab
@@ -158,7 +158,18 @@ class Discovery(W.QWidget):
         self.title.setPlaceholderText("Campaign name (optional)")
         self.sources = W.QListWidget()
         self.sources.setMinimumHeight(94)
-        self.sources.itemChanged.connect(self.count)
+        self.sources.itemChanged.connect(self.source_changed)
+        self.source_search = W.QLineEdit()
+        self.source_search.setPlaceholderText("Find dataset, TIC or ID")
+        self.source_search.setClearButtonEnabled(True)
+        self.source_search.textChanged.connect(self.filter_sources)
+        self.source_prev = btn("‹", lambda: self.show_sources(self.offset - 32))
+        self.source_next = btn("›", lambda: self.show_sources(self.offset + 32))
+        self.source_range = label("")
+        self.select_page = btn("Select page", lambda: self.check(True))
+        self.chosen = {}
+        self.catalog = {}
+        self.offset = 0
         self.add = combo([])
         self.retrieve = btn("Retrieve", self.download)
         self.total = label("", "value")
@@ -183,10 +194,12 @@ class Discovery(W.QWidget):
             row(
                 label("LOCAL DATA", "heading"),
                 None,
-                btn("All", lambda: self.check(True)),
+                self.select_page,
                 btn("None", lambda: self.check(False)),
             ),
+            self.source_search,
             self.sources,
+            row(self.source_prev, None, self.source_range, None, self.source_next),
             self.total,
             row(self.add, self.retrieve),
             row(self.cut_name, None, self.cut),
@@ -340,6 +353,7 @@ class Discovery(W.QWidget):
         layout.addWidget(split)
         self.apply_preferences()
         self.objective()
+        self.first_entry = True
 
     def apply_preferences(self):
         self.timer.setInterval(self.host.settings.value("interval", 3, type=int) * 1000)
@@ -347,7 +361,9 @@ class Discovery(W.QWidget):
             self.cut.setValue(self.host.settings.value("transitCut", 7.0, type=float))
 
     def enter(self):
-        self.load_sources()
+        if not self.first_entry:
+            self.load_sources()
+        self.first_entry = False
         self.refresh_jobs()
         self.timer.start()
 
@@ -385,25 +401,17 @@ class Discovery(W.QWidget):
 
     def use_target(self, ds, method, knobs, question):
         self.method.setCurrentText(method)
-        self.load_sources()
-        i = next(
-            (
-                i
-                for i in range(self.sources.count())
-                if self.sources.item(i).data(Qt.UserRole) == ds["id"]
-            ),
-            None,
-        )
-        if i is None:
-            item(
-                self.sources,
+        rid = ds["id"]
+        if rid not in self.catalog:
+            self.catalog[rid] = (
                 ds["name"] + "  ·  earlier snapshot",
-                ds["id"],
                 ds["created"],
+                ds["key"],
             )
-            i = self.sources.count() - 1
-        self.check(False)
-        self.sources.item(i).setCheckState(Qt.Checked)
+        self.chosen = {rid: None}
+        with QSignalBlocker(self.source_search):
+            self.source_search.setText(rid)
+        self.filter_sources()
         for key, (widget, typ) in knobs.items():
             target = self.knobs[key][0]
             if typ is bool:
@@ -418,37 +426,36 @@ class Discovery(W.QWidget):
 
     def load_sources(self, reset=False, new=None):
         method = self.method.currentText()
-        prior = {
-            self.sources.item(i).data(Qt.UserRole): self.sources.item(i).checkState()
-            for i in range(self.sources.count())
+        cache = self.host.datasets.refresh()
+        # Build Qt items for just one campaign-sized page. Checkboxes on other
+        # pages and earlier snapshots keep their identity across refreshes.
+        previous = self.catalog
+        self.catalog = {
+            d["id"]: (d["name"], d["created"], key)
+            for key, d in cache.items()
+            if method in methods(d["role"])
         }
-        cache = s.dataset_headers()
-        cached_ids = {d["id"] for d in cache.values()}
-        self.sources.blockSignals(True)
-        self.sources.clear()
-        for key, d in cache.items():
-            if method not in methods(d["role"]):
-                continue
-            a = item(
-                self.sources, d["name"], d["id"], d["created"] + "   /   " + d["id"]
-            )
-            a.setCheckState(
-                Qt.Checked
-                if new == key or reset or not prior
-                else prior.get(d["id"], Qt.Unchecked)
-            )
-        if not reset:
-            for rid, checked in prior.items():
-                if checked == Qt.Checked and rid not in cached_ids:
-                    d = s.get(rid, "dataset")
-                    a = item(
-                        self.sources,
-                        d["name"] + "  ·  earlier snapshot",
-                        rid,
-                        d["created"],
+        if reset:
+            self.chosen = dict.fromkeys(self.catalog) if len(self.catalog) <= 32 else {}
+            with QSignalBlocker(self.source_search):
+                self.source_search.clear()
+        else:
+            for rid in self.chosen:
+                if rid not in self.catalog:
+                    name, created, key = previous[rid]
+                    suffix = "  ·  earlier snapshot"
+                    self.catalog[rid] = (
+                        name.removesuffix(suffix) + suffix,
+                        created,
+                        key,
                     )
-                    a.setCheckState(checked)
-        self.sources.blockSignals(False)
+        if new in cache and cache[new]["id"] in self.catalog:
+            rid = cache[new]["id"]
+            if len(self.chosen) < 32:
+                self.chosen[rid] = None
+            with QSignalBlocker(self.source_search):
+                self.source_search.setText(rid)
+        self.filter_sources()
         self.add.clear()
         for k, name in s.NAMES.items():
             role = "lc" if k in s.STARS else "image" if k == "hecuba" else "damit"
@@ -466,23 +473,71 @@ class Discovery(W.QWidget):
         if self.add.currentData():
             self.host.call(["data", "download", self.add.currentData()], complete)
 
+    def filter_sources(self):
+        query = self.source_search.text().strip().casefold()
+        self.matches = (
+            [
+                rid
+                for rid, (name, _, key) in self.catalog.items()
+                if query in f"{name} {key} {rid}".casefold()
+            ]
+            if query
+            else list(self.catalog)
+        )
+        self.show_sources(0)
+
+    def show_sources(self, offset):
+        self.offset = offset
+        self.page_ids = self.matches[offset : offset + 32]
+        with QSignalBlocker(self.sources):
+            self.sources.clear()
+            for rid in self.page_ids:
+                name, created, key = self.catalog[rid]
+                entry = item(
+                    self.sources, name, rid, f"{key}   /   {created}   /   {rid}"
+                )
+                entry.setCheckState(Qt.Checked if rid in self.chosen else Qt.Unchecked)
+        end = offset + len(self.page_ids)
+        self.source_range.setText(
+            f"{offset + 1:,}–{end:,} of {len(self.matches):,}" if end else "No matches"
+        )
+        self.source_prev.setEnabled(offset > 0)
+        self.source_next.setEnabled(end < len(self.matches))
+        self.count()
+
+    def source_changed(self, entry):
+        rid = entry.data(Qt.UserRole)
+        if entry.checkState() == Qt.Checked:
+            if rid not in self.chosen and len(self.chosen) >= 32:
+                with QSignalBlocker(self.sources):
+                    entry.setCheckState(Qt.Unchecked)
+                return
+            self.chosen[rid] = None
+        else:
+            self.chosen.pop(rid, None)
+        self.count()
+
     def check(self, on):
-        for i in range(self.sources.count()):
-            self.sources.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        if on:
+            if len(self.chosen.keys() | set(self.page_ids)) > 32:
+                return
+            self.chosen.update(dict.fromkeys(self.page_ids))
+        else:
+            self.chosen.clear()
+        self.show_sources(self.offset)
 
     def selected(self):
-        return [
-            self.sources.item(i).data(Qt.UserRole)
-            for i in range(self.sources.count())
-            if self.sources.item(i).checkState() == Qt.Checked
-        ]
+        return list(self.chosen)
 
     def count(self):
-        n = len(self.selected())
+        n = len(self.chosen)
         self.total.setText(
             f"{n} selected   /   32 maximum"
-            if self.sources.count()
+            if self.catalog
             else "Retrieve a dataset to begin"
+        )
+        self.select_page.setEnabled(
+            bool(self.page_ids) and len(self.chosen.keys() | set(self.page_ids)) <= 32
         )
         self.start.setEnabled(1 <= n <= 32)
 

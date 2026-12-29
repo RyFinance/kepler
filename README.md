@@ -2,7 +2,7 @@
 
 ![Kepler local astronomy workstation with a stylized orbital diagram](docs/Kepler-Banner.png)
 
-Local astronomical research on macOS · **0.1.0 experimental**
+Local astronomical research on macOS · **0.2.0 experimental**
 
 Select an asteroid and fit a rotating surface to its observed brightness. Drag the model, click a measurement to reconstruct the viewing geometry, and compare predictions with observations withheld from fitting. A separate stellar workflow searches for periodic dimming and a FITS workflow links moving sources. The desktop and command line share one local Python library with a C facet integrator.
 
@@ -33,14 +33,15 @@ opencode mcp add --global kepler -- "$PWD/.venv/bin/python" -I -m kepler.mcp_ser
 claude mcp add --scope user --transport stdio kepler -- "$PWD/.venv/bin/python" -I -m kepler.mcp_server
 ```
 
-Try asking “Use Kepler to show survey progress, list the review queue and compare each candidate across sectors.” The server exposes eight read-only tools.
+Try asking “Use Kepler to show survey progress, list the review queue and compare each candidate across sectors.” The server exposes nine read-only tools.
 
 - `survey_status` summarizes live progress and field coverage.
+- `research_status` compares simulated injections and controls. Choose `benchmark`, `pilot`, `long` or `filters`. Grid studies can be split by dip duration or stellar variability.
 - `survey_rows` pages through review flags, unmatched peaks, errors, recent queue rows or waiting targets.
 - `target_history` compares survey observations by TIC number.
 - `repeat_checks` reads held-out search results when the local research exports exist.
 - `check_transit` tests a fixed period in days, epoch in BJD TDB, duration in hours and fractional depth against a cached sector. Pick a sector excluded from the original fit. A timing match triggers checks on up to six cached stars from the same camera, detector and sector by default. Set `field_limit` from 0 to 16.
-- `fit_transits` searches one to four cached sectors together over a span up to 125 days. It compares dips with brightenings and can test the fitted timing in a separate `holdout` sector. Its scores assume white noise and do not correct for the number of periods searched.
+- `fit_transits` searches one to four cached sectors together over a span up to 150 days. It compares dips with brightenings and can test the fitted timing in a separate `holdout` sector. Its scores assume white noise and do not correct for the number of periods searched. For an exploratory fit set `grid` to `adaptive`. Recheck leads with the default full grid.
 - `screen_candidate` checks a survey fit for smooth variations, similar stellar periods, brightenings and large implied sizes. The size estimate assumes an unblended, uniformly bright host with the radius in the FITS header. The 22 Earth radius warning is a review heuristic.
 - `inspect_field` returns the cached stack and Gaia matches. Supply both `ra_deg` and `dec_deg` to check a sky position in another sector. A local maximum alone is insufficient to identify a star.
 
@@ -60,6 +61,7 @@ The server opens no listening port and cannot change the survey queue. Results r
 | Autonomy · ⌘4 | Run a nearby-first TESS search, check candidate evidence and connect optional local models. |
 | Reports · ⌘5 | Read six-hour snapshots, local search results and cautions. |
 | Instances · ⌘6 | Start parallel searches, see which star each worker is fitting and pause or close individual workers. |
+| Outer sky · ⌘9 | Search small ZTF fields for distant motion, inspect held-out nights and compare planted sources with recovered tracks. |
 | Guide · ⌘/ | Set up an example and learn which checks matter for each method. |
 
 In **Instances**, choose a period range and press **+ New instance**. Each row is a separate low-priority process using cached TESS sectors. The middle column shows the target and the data used for fitting and testing. **Cooling** is the delay between fits. Workers and the review timer lock each star while fitting, then save results by observation set and period range. A star can appear again for a different range or new observations.
@@ -69,6 +71,10 @@ Pause or close takes effect after the current fit. Closing the desktop leaves se
 Press **⌘K** to find commands, targets and previous runs by name, method or ID. Terms can appear in any order. The installer backs up the previous Atlas-only launcher if it matches this checkout. Both desktop commands now open the same application.
 
 ![Worked examples in the Guide](docs/Guide.png)
+
+## Search for distant motion
+
+Open **Outer sky** (⌘9) for the ZTF patrol. The [search guide](docs/outer-sky.md) covers the background timer, local FITS analysis, evidence and an offline observing-window planner for fixed targets. The [initial pilot](benchmarks/outer-sky-pilot.md) reports the held-out results and injection recovery.
 
 ## Explore the Solar System and Milky Way in 3D
 
@@ -137,6 +143,7 @@ To run continuously on macOS, install the per-user timer from this checkout with
 .venv/bin/python tools/survey_agent.py install
 .venv/bin/python tools/survey_agent.py install --fields
 .venv/bin/python tools/survey_agent.py install --reports
+.venv/bin/python tools/survey_agent.py install --cleanup
 .venv/bin/kepler auto start
 .venv/bin/kepler auto status
 ```
@@ -148,6 +155,7 @@ For a full JSON queue use `kepler auto status --full`. To disable the timer, pau
 .venv/bin/python tools/survey_agent.py remove
 .venv/bin/python tools/survey_agent.py remove --fields
 .venv/bin/python tools/survey_agent.py remove --reports
+.venv/bin/python tools/survey_agent.py remove --cleanup
 ```
 
 - The [survey source list](kepler/survey-sources.txt) points to NASA HEASARC TESS target programs. Kepler checks it as soon as the queue drains and every six hours while waiting for published products. It queues available two-minute light curves, skips TIC and sector pairs already in the queue, and downloads each observation as its scan starts. Each batch starts with the nearest targets. To customize the feeds, copy the list to the Kepler data folder and edit the HTTPS URLs there.
@@ -158,15 +166,36 @@ For a full JSON queue use `kepler auto status --full`. To disable the timer, pau
 
 **MiniCPM on Apple silicon** also works on demand without a server. If `mlx_lm.generate` is on the path or in `~/miniforge3/bin` and weights are installed under `~/Models/MiniCPM5-2B-MLX`, choose **Reasoning → List models → MiniCPM5-2B-MLX**. A local process chooses among five follow-up checks. Kepler keeps any conflicting warnings visible and rejects unsupported responses. Closing the process after each request frees the model memory.
 
+### Compare R&D results
+
+Open **Instances → R&D / Injection studies** to compare methods on the same stars. Select an experiment and a group of stars. Hover over gains and losses to see how often period or repeat decisions changed. Missing local inputs stay pending. A trial error is excluded from both methods. Filter studies use the late part of a single sector and include a review gate. The grid studies train on two sectors and test the third, before final review. Keep their totals separate.
+
+```sh
+.venv/bin/kepler research status
+.venv/bin/python -m tools.bench_adaptive --report
+```
+
+Both commands read existing results. The first returns active filter rounds, the long-period ledger and saved grid summaries when available. The second rebuilds the detailed comparison from local trial records. See the [R&D benchmark](benchmarks/adaptive-grid.md) for reproduction, limitations and controls. The full period grid remains the survey default. For a single cached target, see [manual research fits](docs/CLI.md#fit-cached-sectors-manually).
+
 ### Planning a week of local searches
 
 Run `python tools/prepare_week.py` in the project environment after acquiring TESS sector manifests. This checks the NASA Exoplanet Archive TOI and confirmed-planet tables and stages up to 6,000 additional observations. It selects follow-up sectors of flagged stars first, then groups nearby observing sectors to support independent tests. The batch stores its manifest and catalog references. The queue stores target IDs, not downloaded FITS files. Network access is needed as scans proceed.
 
-Each new observation uses one slot shared by all scanners. The reports service recalculates the interval from free disk space, the existing growth limit, queued work, and time remaining. It estimates 8.5 MiB per target with another GiB of margin. Actual storage and throughput depend on data products, system pressure and connectivity. Cached analysis, field checks and flag review continue between slots. The shared rate limit expires after seven days. The tool leaves the pause setting and storage limits unchanged. The Mac needs to be logged in and awake for sustained work.
+Queue replenishment uses the busiest recent hour to estimate seven days of work. Scanners claim rows independently. When the cache is growing near the storage floor, scanners limit concurrent intake. A separate disk guard stops downloads before the reserve is exhausted. The survey retries automatically when space becomes available.
 
 ### Cache maintenance
 
-Kepler keeps original observations, catalog indexes and review evidence. After six hours, the reports timer can remove redundant plot files for single-sector survey results with two weak screens, a box score below 7 and no flares, follow-up, unmatched peak or review. It verifies that an offline replay reproduces the entire result before removal. Opening an archived result recomputes its plots locally and checks the original content digest. Changes to an analysis library may prevent an exact replay. In that case the app asks for a fresh analysis. On macOS, eligible new TESS files can also use lossless filesystem compression on AC power.
+With `stream_pipeline` enabled, all 13 workers scan and check their own observations. Workers 10–13 prioritize deferred checks. Each scan saves the transit fit and a phase check on the same observations. A phase check alone cannot establish a discovery. For unflagged observations the scanner runs an additional blind period search with a different detrending window while the data is still in memory. The result is bound to the star, sector and source checksum. The scan and the request for review are committed together. The scanner tries to finish the review immediately. When other workers are scanning the same star, the recycler waits for those sectors. An active injection study temporarily protects its input sector. Once the study ends the recycler checks that observation again. Only clear negatives with verified, recoverable sources are eligible for removal. Promising measurements stay local. The cleanup agent compresses retained light curves after verifying that it can reconstruct the original bytes. Older recycled sectors are restored on demand.
+
+The streaming intake limit covers allocated files under Kepler’s data directory. The configured 35 GB data budget reserves 320 MiB for working space and books each transfer in 64 MiB increments. Intake slows as space falls. All workers can review when 26 observations await cleanup or the storage guard blocks intake. Workers resume automatically once room returns. An explicit download pause remains in effect until cleared. The one-minute survey agent also measures the checkout configured by `stream_workspace` and reduces the data budget as needed to keep the combined project under 40 GB (decimal). Same-name hard links shared with the data folder count once. A failed checkout measurement suspends intake until it succeeds. These application checks cannot limit unrelated writers or keep downloads running if protected data fills the budget. During streaming, the reports timer records health and recovers workers. Run `python -m kepler.fleet` for live metrics. See [stellar worker operations and controls](docs/stellar-fleet.md) for the follow-up queues and validation limits.
+
+The optional `cold_unflagged` policy is off by default. When enabled, streaming cleanup starts when either the survey budget or the free space above the Mac’s reserve falls below 1.5 GiB. It stops once both have at least 2 GiB of headroom. Automatic download holds allow cleanup to continue while at least 2 GiB plus the working buffer remains free on disk. A manual download pause also pauses this cleanup. It can remove the local source for an unflagged strict-screen observation even if the blind refit was inconclusive. It preserves the screening decision, results, original checksum and public archive URL. Observations must be at least 24 hours old and have a completed anomaly screen without excursions. Review flags, active studies, pending stellar checks and repeat candidates remain protected. Reopening a removed source needs network access, available storage and identical archive bytes. Disabling the option stops further removals and does not restore past ones. Protected data and the index still grow, so this policy cannot guarantee unlimited intake.
+
+The macOS cleanup agent runs independently of reports. It follows the survey pause switch, power checks and the `recycle_enabled` setting. Use **Reports** for recent cache size, approximate inflow, retired bytes and net change. The optional settings `reserve_target_gib` and `growth_target_gib` progressively tighten the limits as historical data clears.
+
+New survey fits can save summaries and a full result digest instead of redundant plotting arrays. After five minutes the cleanup agent can remove older survey plot files after an exact replay, including a checksum-verified temporary download for previously released measurements. Reviewed runs, manual tasks, flagged sectors, follow-ups and flares are excluded. A later change to analysis libraries can prevent exact replay.
+
+The separate measurement pass requires completed weak screens, verified source identity, retained output evidence and no blocking review or pending comparison. With `cold_future` enabled, untouched nonpriority batch entries for future sectors do not pin all older observations. Kepler restores the original measurements before scanning a later sector. Reopening a recycled observation requires internet access and the original public archive bytes. Hash mismatches stop restoration. Keep separate copies for any research requiring permanent offline access.
 
 ### Unattended review
 
@@ -204,3 +233,11 @@ Use **⌘K** for commands, **⌘J** for a JPL orbit lookup and **⌘⇧S** to sa
 - [Contributing](CONTRIBUTING.md) · [Attribution](NOTICE.md) · [MIT software license](LICENSE)
 
 This is a development release. There is no survey-scale validation, automatic discovery claim, orbit determination or automatic reporting. The benchmark targets influenced development. Use independent data before making scientific claims.
+
+### Continuous survey maintenance
+
+The streaming reports timer checks flagged transit fits against other completed sectors using cached, checksum-verified photometry. It stores each source screen and sector test once, including inconclusive outcomes. The fixed-ephemeris follow-up queue remains separate. A retrospective match is preliminary. Sparse survey inputs stay visible as errors. The live survey report shows screening coverage.
+
+With `archive_small_results` enabled, the timer packs compact survey documents older than ten minutes into `survey-results.sqlite` in the Kepler data directory. Back up this database together with the index, raw observations and other evidence. The packer checks the original SHA-256, commits the original gzip bytes, compares the saved bytes, then removes the unchanged loose copy. The normal run reader verifies the same SHA-256 and rebuilds plots as before. Disabling packing leaves the archive readable. The data ceiling, project ceiling, system reserve and 24-hour retention policy still apply. Protected evidence grows over time. At capacity, intake waits for cleanup and eligible cached checks continue.
+
+On macOS, `awake_on_ac` lets the enabled survey renew a short idle-sleep assertion while plugged in and within the power and temperature limits. Disable the setting to stop renewals. Login agents resume at login and after wake. They cannot run through shutdown or lid sleep.

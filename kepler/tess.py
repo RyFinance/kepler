@@ -4,7 +4,7 @@ import re
 
 from astropy.io import fits
 
-from . import compact
+from . import compact, stage_metrics
 from . import store as s
 
 
@@ -12,12 +12,19 @@ def product(index, tic, sector, fast=False):
     """Extract a strict filename only. Never run the archive shell script."""
     n = f"{tic:016d}"
     suffix = "a_fast-lc" if fast else "s_lc"
-    matches = set(
-        re.findall(
-            rf"(?<!\S)tess\d{{13}}-s{sector:04d}-{n}-\d{{4}}-{suffix}\.fits(?=\s|$)",
-            index,
-        )
+    # Find the exact sector and TIC in C, then validate the complete token
+    # including both boundaries. A duplicate name is OK, conflicting names fail.
+    needle = f"-s{sector:04d}-{n}-"
+    pattern = re.compile(
+        rf"(?<!\S)tess\d{{13}}{re.escape(needle)}\d{{4}}-{suffix}\.fits(?=\s|$)"
     )
+    matches = set()
+    offset = 0
+    while (pos := index.find(needle, offset)) >= 0:
+        match = pattern.match(index, pos - 17) if pos >= 17 else None
+        if match:
+            matches.add(match[0])
+        offset = pos + 1
     if len(matches) != 1:
         raise ValueError("No unique SPOC light curve for this TIC, sector and cadence")
     folders = "/".join(n[i : i + 4] for i in range(0, 16, 4))
@@ -38,11 +45,24 @@ def download(key, refresh=False):
         # A missing bulk index must never strand every target in that sector.
         product(s.blob(rec).read_text(), tic, sector, fast)
         s.save(s.uid(), "tess-index", rec)
-    order = product(s.blob(rec).read_text(), tic, sector, fast)
-    lc = s.acquire("lc", order)
+    with stage_metrics.measure("manifest"):
+        order = product(s.blob(rec).read_text(), tic, sector, fast)
+    with stage_metrics.measure("acquire"):
+        lc = s.acquire("lc", order)
     head = fits.getheader(s.blob(lc))
     if head.get("TICID") != tic or head.get("SECTOR") != sector:
         raise ValueError("TESS observation header disagrees with request")
-    compact.on_download(lc)
+    with stage_metrics.measure("compression"):
+        from . import autonomy as a
+
+        # During streaming every retained observation goes through the verified
+        # KLC sweep. Avoid compressing it twice or compressing a rejected copy.
+        if not (
+            a.get("stream_pipeline", False)
+            and a.get("pack_kept", False)
+            and a.get("cache_sweep", False)
+            and a.get("recycle_enabled", False)
+        ):
+            compact.on_download(lc)
     name = f"TIC {tic} · S{sector}" + (" · 20s" if fast else "")
     return s.register(key, name, [lc])

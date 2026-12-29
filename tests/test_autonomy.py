@@ -140,7 +140,7 @@ def test_full_survey_followup_and_resume(home, monkeypatch):
     monkeypatch.setattr(s, "dataset", lambda key: dict(id=key))
     calls = []
 
-    def calculate(engine, key, params, question):
+    def calculate(engine, key, params, question, *, survey_result):
         calls.append((engine, params))
         return dict(id=str(len(calls)))
 
@@ -402,3 +402,100 @@ def test_model_cannot_hide_eclipse_warning():
     assert local_models.CHECKS["BINARY"] in text
     assert local_models.CHECKS["ROTATION"] in text
     assert local_models.CHECKS["DETECTOR"] not in text
+
+
+def test_bounded_pages_keep_global_filters(home):
+    a.enqueue(dict(sector=7, targets=[dict(tic=t, pc=None) for t in range(1, 451)]))
+    with a.db() as db:
+        db.execute("""UPDATE auto_queue SET result='{"review":true}' WHERE tic=445""")
+    page, total, rows = a.queue_page()
+    assert (page, total, len(rows)) == (0, 450, 200)
+    page, total, rows = a.queue_page(page=99)
+    assert page == 2 and len(rows) == 50
+    assert [x["tic"] for x in a.queue_page(1)[2]] == [445]
+    assert a.queue_page(0, "445")[2][0]["tic"] == 445
+    assert a.queue_page(0, "no match") == (0, 0, [])
+
+
+def test_field_worker_rechecks_only_automatic_cleanup(home, monkeypatch):
+    from kepler import field_worker as worker
+
+    a.put(enabled=True)
+    reasons = iter(["automatic cleanup", "", "downloads paused"])
+    waits = []
+    monkeypatch.setattr(a, "storage_status", lambda: {"download_wait": next(reasons)})
+    monkeypatch.setattr(worker.time, "sleep", waits.append)
+    assert worker.wait_for_storage()
+    assert not worker.wait_for_storage()
+    assert waits == [5]
+    a.put(enabled=False)
+    assert not worker.wait_for_storage()
+
+
+def test_catalog_storage_hold_preserves_stack_and_attempts(home, monkeypatch):
+    from kepler import field_worker as worker
+
+    a.enqueue(dict(sector=7, targets=[dict(tic=22, pc=8)]))
+    with a.db() as db:
+        db.execute("UPDATE auto_queue SET state='done'")
+    prepared = dict(stack=[[2]], positions=[[0, 0]])
+
+    def held(*args):
+        raise field.CatalogUnavailable(prepared, s.StorageHold("Intake on hold"))
+
+    monkeypatch.setattr(s, "dataset", lambda key: {})
+    monkeypatch.setattr(field, "inspect", held)
+    worker.step(worker.next_field())
+    result = a.status(True)["entries"][0]["result"]
+    assert result["pending_catalog"] == prepared
+    assert "pixel_attempts" not in result and "pixel_error" not in result
+    assert worker.next_field() is None
+
+
+def test_crowded_catalog_requires_exact_count_and_distinct_sources():
+    text = "source_id\n" + "\n".join(map(str, range(2000)))
+    assert len(field.catalog_rows(text, "count\n2000\n")) == 2000
+    assert len(field.catalog_rows("source_id\n1\n")) == 1
+    for count in (None, "count\n2001", "count\n2000\n2000"):
+        with pytest.raises(ValueError):
+            field.catalog_rows(text, count)
+    with pytest.raises(ValueError):
+        field.catalog_rows(text + "\n1", "count\n2001")
+
+
+def test_crowded_catalog_retries_only_count(home, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from astropy.wcs import WCS
+
+    w = WCS(naxis=2)
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    image = dict(
+        wcs=w.to_header().tostring(), positions=[], stack=[[1]], epoch=2025, pixels={}
+    )
+    text = "source_id,ra,dec,pmra,pmdec\n" + "".join(
+        f"{i},1,1,0,0\n" for i in range(2000)
+    )
+    queries = []
+
+    def snapshot(url):
+        queries.append(parse_qs(urlsplit(url).query)["QUERY"][0])
+        if len(queries) == 2:
+            raise s.StorageHold("Intake on hold")
+        return dict(source=url, bytes=len(text)), text if len(
+            queries
+        ) == 1 else "count\n2000"
+
+    monkeypatch.setattr(field, "snapshot", snapshot)
+    cached = home / "cached"
+    cached.write_text(text)
+    monkeypatch.setattr(s, "blob", lambda record: cached)
+    with pytest.raises(field.CatalogUnavailable) as exc:
+        field.match_catalog(image)
+    data = field.match_catalog(exc.value.image)
+    assert data["gaia_count"]["source"] != data["gaia"]["source"]
+    assert (
+        queries[1]
+        == queries[2]
+        == queries[0].replace("source_id,ra,dec,pmra,pmdec", "COUNT(*)")
+    )

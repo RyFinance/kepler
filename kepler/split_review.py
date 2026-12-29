@@ -1,6 +1,7 @@
 """Backfill for stars with only one sector. Never emits discovery alerts."""
 
 import json
+import time
 
 from . import autonomy as a
 from . import deep_review as deep
@@ -11,6 +12,13 @@ def initialize(db):
         run TEXT, low REAL, tic INTEGER, sector INTEGER, updated INTEGER,
         attempts INTEGER, state TEXT, data TEXT, PRIMARY KEY(run,low))""")
 
+    db.execute("""CREATE INDEX IF NOT EXISTS split_inputs ON auto_queue(
+        tic,sector,json_extract(result,'$.transit'),json_extract(result,'$.stellar_period'),
+        json_extract(target,'$.pc')) WHERE state='done' AND json_array_length(target,'$.known')=0""")
+    db.execute(
+        """CREATE INDEX IF NOT EXISTS split_status ON split_reviews(run,low,state,attempts,updated)"""
+    )
+
 
 def pending(db, band=None):
     initialize(db)
@@ -20,12 +28,12 @@ def pending(db, band=None):
         SELECT tic,sector,json_extract(result,'$.transit') run,
                json_extract(result,'$.stellar_period') rotation,
                json_extract(target,'$.pc') distance
-        FROM auto_queue WHERE state='done' AND json_array_length(target,'$.known')=0
+        FROM auto_queue INDEXED BY split_inputs WHERE state='done' AND json_array_length(target,'$.known')=0
         GROUP BY tic HAVING count(*)=1 AND run IS NOT NULL),
         bands(low,high) AS (VALUES(1.0,10.0),(0.3,1.0))
         SELECT s.tic,s.sector,s.run,s.rotation,b.low,b.high,coalesce(r.attempts,0)
         FROM singles s CROSS JOIN bands b
-        LEFT JOIN split_reviews r ON r.run=s.run AND r.low=b.low
+        LEFT JOIN split_reviews r INDEXED BY split_status ON r.run=s.run AND r.low=b.low
         WHERE (? IS NULL OR b.low=?) AND (r.run IS NULL OR
             (r.state='error' AND r.attempts<3 AND unixepoch()-r.updated>=1800*r.attempts))
         ORDER BY coalesce(r.attempts,0),s.distance IS NULL,s.distance,s.tic,b.low DESC
@@ -34,11 +42,35 @@ def pending(db, band=None):
     ).fetchall()
 
 
+def shared_pending(band):
+    """Share one short-lived plan per band. Fresh claims always check the source."""
+    from . import instances
+
+    key = f"split_plan_{band}"
+    with instances.lock(key) as owner:
+        cached = a.get(key, {})
+        if 0 <= time.time() - cached.get("at", 0) < 4:
+            return cached["jobs"]
+        if not owner:
+            return []
+        with a.db() as db:
+            jobs = pending(db, band)
+        a.put(**{key: dict(at=time.time(), jobs=jobs)})
+        return jobs
+
+
+def still_single(db, tic, n, run):
+    return db.execute(
+        """SELECT sector,json_extract(result,'$.transit')
+        FROM auto_queue WHERE tic=? AND state='done' AND json_array_length(target,'$.known')=0""",
+        (tic,),
+    ).fetchall() == [(n, run)]
+
+
 def dispatch(identifier, band):
     from . import instances, vetting
 
-    with a.db() as db:
-        jobs = pending(db, band)
+    jobs = shared_pending(band)
     for tic, n, run, period, low, high, tries in jobs:
         with instances.lock(f"claims/tic-{tic}") as acquired:
             if not acquired:
@@ -51,6 +83,9 @@ def dispatch(identifier, band):
                 maximum_days=high,
             )
             with a.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if not still_single(db, tic, n, run):
+                    continue
                 saved = db.execute(
                     "SELECT state,attempts FROM split_reviews WHERE run=? AND low=?",
                     (run, low),
@@ -90,6 +125,10 @@ def dispatch(identifier, band):
                         identifier,
                     ),
                 )
+            if low == 1 and state == "weak":
+                from . import calibration
+
+                calibration.supplement(tic, n, run, period)
             return True
     return False
 

@@ -8,6 +8,7 @@ import platform
 import subprocess
 import sys
 import time
+from functools import lru_cache
 from importlib.metadata import version
 
 import numpy as np
@@ -66,7 +67,27 @@ def compare(fit, refs):
     )
 
 
-def run(engine, key, params=None, question="", stage="exploratory", run_id=None):
+@lru_cache(maxsize=1)
+def _survey_curve(path, digest):
+    """Share decoded arrays between consecutive engines on one verified blob."""
+    from . import stellar
+
+    t, y, e, details = stellar.photometry(path)
+    for v in (t, y, e):
+        v.flags.writeable = False
+    return t, y, e, details
+
+
+def run(
+    engine,
+    key,
+    params=None,
+    question="",
+    stage="exploratory",
+    run_id=None,
+    *,
+    survey_result=None,
+):
     params = dict(params or {})
     if engine == "transit" and "window" not in params:
         from .evolution import active
@@ -129,7 +150,10 @@ def run(engine, key, params=None, question="", stage="exploratory", run_id=None)
         elif engine in ["transit", "anomaly", "flare"]:
             from . import stellar
 
-            t, y, e, details = stellar.photometry(files.get("lc") or files["csv"])
+            if survey_result is not None and len(ds["files"]) == 1 and "lc" in files:
+                t, y, e, details = _survey_curve(files["lc"], ds["files"][0]["sha256"])
+            else:
+                t, y, e, details = stellar.photometry(files.get("lc") or files["csv"])
             if engine == "flare":
                 from .flares import screen
 
@@ -160,8 +184,42 @@ def run(engine, key, params=None, question="", stage="exploratory", run_id=None)
             raise ValueError("Unsupported engine")
         meta.update(finished=s.now(), seconds=time.monotonic() - start)
         tmp = s.ROOT / (rid + ".tmp")
-        with gzip.open(tmp, "wt") as out:
-            out.write(s.dumps(dict(**meta, result=r)))
+        doc = dict(**meta, result=r)
+        if survey_result is not None:
+            if (
+                engine not in ("transit", "flare")
+                or len(ds["files"]) != 1
+                or ds["files"][0]["role"] != "lc"
+            ):
+                raise ValueError("Survey output requires a single light curve")
+            survey_result.update(r)
+            from . import autonomy
+
+            if (
+                autonomy.get("stream_pipeline", False)
+                or (
+                    engine == "transit"
+                    and (
+                        r["score"] < 9
+                        or (question.endswith(" • transit") and r["flags"])
+                    )
+                )
+                or (engine == "flare" and not r["events"])
+            ):
+                from .retention import digest
+
+                # Store the measured summary and a digest of the complete in-memory fit.
+                # Regenerate the heavy plotting arrays only if someone opens the run.
+                doc = dict(
+                    doc,
+                    plot_digest=digest(doc),
+                    result=dict(r, table=None, periodogram=None),
+                )
+                meta["compact_plots"] = True
+        with gzip.open(
+            tmp, "wt", compresslevel=3 if survey_result is not None else 9
+        ) as out:
+            out.write(s.dumps(doc))
         dest = s.ROOT / (rid + ".json.gz")
         tmp.replace(dest)
         meta.update(
@@ -195,11 +253,24 @@ def load(rid):
         if s.sha(path) != meta["sha256"]:
             raise ValueError("Evidence has changed")
         with gzip.open(path) as f:
-            return json.load(f)
+            doc = json.load(f)
     except FileNotFoundError:
-        from .retention import restore
+        from . import result_archive, retention
 
-        return restore(meta)
+        packed = (
+            result_archive.read(rid, meta["sha256"])
+            if meta.get("compact_plots")
+            else None
+        )
+        if packed is None:
+            return retention.restore(meta)
+        doc = json.loads(gzip.decompress(packed))
+    if "plot_digest" in doc:
+        from .retention import rebuild
+
+        digest = doc.pop("plot_digest")
+        return rebuild(s.dumps(doc), digest)
+    return doc
 
 
 def create(config):

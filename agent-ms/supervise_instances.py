@@ -51,7 +51,7 @@ def scan_helper(slot):
             process = subprocess.Popen(
                 [sys.executable, "-m", "kepler.cli", "auto", "helper"],
                 cwd=str(ROOT),
-                env=child_env(),
+                env=dict(child_env(), KEPLER_HELPER_SLOT=str(slot)),
                 pass_fds=(fd,),
                 stdin=subprocess.DEVNULL,
                 stdout=logfile,
@@ -63,12 +63,32 @@ def scan_helper(slot):
 
 def main():
     log(f"supervisor start pid={os.getpid()} helper_slots={SLOTS}")
+    leases = {}
     while True:
         try:
+            delay, reason = a.pace()
+            if reason == "memory pressure":
+                a.put(memory_pressure_at=time.time())
+            instances.reserve_idle(leases)
             instances.ensure_running()
         except Exception as exc:
             log(f"instance supervisor error: {type(exc).__name__} {str(exc)[:160]}")
-        for slot in range(SLOTS):
+            time.sleep(20)
+            continue
+        try:
+            limit = 0 if reason or not a.get("enabled") else a.admission()
+            previous = a.get("helper_budget", 0)
+            target = a.helper_budget(SLOTS, limit, delay, reason, previous)
+            if target != previous or a.get("helper_budget") is None:
+                a.put(helper_budget=target)
+                log(
+                    f"helper target {target}/{SLOTS}, scan limit {limit}, delay {delay}, reason {reason}"
+                )
+        except Exception as exc:
+            log(f"helper planning error: {str(exc)[:160]}")
+            time.sleep(20)
+            continue
+        for slot in range(target):
             try:
                 pid = scan_helper(slot)
                 if pid is not None:

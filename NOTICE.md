@@ -27,3 +27,7 @@ The subset retains positive distances below the missing-distance sentinel, inclu
 Made with [Natural Earth](https://www.naturalearthdata.com/downloads/110m-physical-vectors/). The public-domain land polygons in `kepler/land.geojson.gz` are a gzip-compressed copy of [ne_110m_land.geojson](https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_land.geojson). SHA-256 before compression is `9e0729ee253ca7d7a5c4ae9395fb1902264c5377c52e224d13dd85010e2835d9`. Kepler rasterizes the polygons locally.
 
 Planet orientation constants and radii are drawn from the [NAIF generic planetary constants kernel pck00011](https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc). See the [IAU Working Group report](https://d9-wret.s3.us-west-2.amazonaws.com/assets/palladium/production/s3fs-public/atoms/files/WGCCRE2009reprint.pdf) for rotational conventions. The kernel itself is not bundled.
+
+## Transit periodogram
+
+The optional Rust implementation in `native/bls.rs` adapts the algorithm from Astropy 8.0.3, `astropy/timeseries/periodograms/bls/bls.c`. Copyright (c) 2011-2026, Astropy Developers. See [the complete three-clause BSD notice](native/ASTROPY-LICENSE.rst). Retain this notice and license with source and binary redistributions.

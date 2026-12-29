@@ -401,3 +401,101 @@ def test_binary_catalog_and_archive_followup(home, monkeypatch):
     split_review.follow_one()
     split_review.follow_one()
     assert called == [(61, 99, 2.2)]
+
+
+def test_training_parity_refit_is_bounded_and_never_alerts(home, monkeypatch):
+    messages = []
+    monkeypatch.setattr(a, "notify", messages.append)
+
+    async def original(*args, **kw):
+        r = result()
+        r["fit"].update(period_d=5.3, odd_even_z=12)
+        r["training"] = [98, 99]
+        return r
+
+    async def doubled(*args, **kw):
+        r = result()
+        r["fit"].update(period_d=10.6, odd_even_z=0.1)
+        r["training"] = [98, 99]
+        return r
+
+    with a.db() as db:
+        _, jobs = d.queue(db)
+    assert asyncio.run(d.run_job(original, jobs[0])) == "caution"
+    with a.db() as db:
+        total, jobs = d.queue(db)
+        assert total == 11
+        refit = jobs[-1]
+        assert refit[1].startswith("double/v1/")
+        assert refit[2]["minimum_days"] == pytest.approx(10.494)
+        assert refit[2]["maximum_days"] == pytest.approx(10.706)
+        assert refit[2]["holdout"] == 101
+    assert asyncio.run(d.run_job(doubled, refit)) == "caution"
+    assert not messages
+    with a.db() as db:
+        assert d.queue(db)[0] == 11
+        assert refit not in d.queue(db)[1]
+        assert "Double-period match · TIC 20" in reports.search_log(db, True)
+        assert "previously tested sector" in reports.search_log(db, True)
+
+
+def test_old_span_errors_eligible_once(home):
+    with a.db() as db:
+        _, jobs = d.queue(db)
+        key = jobs[0][1]
+        msg = "Use non-overlapping sectors spanning up to 125 days. Test distant sectors as holdouts."
+        db.execute(
+            "INSERT INTO deep_reviews VALUES(?,20,unixepoch(),3,'error',?)",
+            (key, json.dumps(dict(error=msg))),
+        )
+        assert any(job[1] == key and job[0] == 3 for job in d.queue(db)[1])
+        db.execute(
+            "UPDATE deep_reviews SET data=?",
+            (json.dumps(dict(error=msg.replace("125", "150"))),),
+        )
+        assert all(job[1] != key for job in d.queue(db)[1])
+
+
+def test_queue_slice_rechecks_stale_claims(home, monkeypatch):
+    from kepler import instances
+
+    ident = instances.create("All periods")
+    with a.db() as db:
+        _, jobs = d.queue(db)
+        db.execute(
+            "INSERT INTO deep_reviews VALUES(?,20,0,1,'weak','{}')", (jobs[0][1],)
+        )
+    seen = []
+
+    async def work(call, job, identifier):
+        seen.append(job[1])
+        return "weak"
+
+    monkeypatch.setattr(d, "run_job", work)
+    snapshot = jobs.copy()
+    _, worked = asyncio.run(instances.dispatch(None, ident, snapshot=snapshot))
+    assert worked and seen == [jobs[1][1]]
+    assert snapshot == jobs[2:]
+
+
+def test_pressure_leases_hold_and_release(home):
+    import time
+
+    from kepler import instances as workers
+
+    ids = [workers.create("All periods") for _ in range(7)]
+    leases = {}
+    a.put(memory_pressure_at=time.time())
+    workers.reserve_idle(leases)
+    assert set(leases) == set(ids)
+    assert all(workers.busy(f"workers/search-{i}") for i in ids)
+    a.put(memory_pressure_at=time.time() - 45)
+    workers.reserve_idle(leases)
+    assert set(leases) == set(ids[5:])
+    workers.change(ids[-1], "paused")
+    workers.reserve_idle(leases)
+    assert set(leases) == {ids[5]}
+    a.put(memory_pressure_at=0)
+    workers.reserve_idle(leases)
+    assert not leases
+    assert not any(workers.busy(f"workers/search-{i}") for i in ids)

@@ -44,6 +44,7 @@ class CatalogUnavailable(Exception):
     def __init__(self, image, error):
         super().__init__(str(error))
         self.image = image
+        self.error = error
 
 
 def inspect(ds, temporary=None):
@@ -85,6 +86,32 @@ def inspect(ds, temporary=None):
     return match_catalog(prepared)
 
 
+def catalog_url(columns, region):
+    return s.query(
+        "https://gea.esac.esa.int/tap-server/tap/sync",
+        REQUEST="doQuery",
+        LANG="ADQL",
+        FORMAT="csv",
+        QUERY=f"SELECT {columns} FROM gaiadr3.gaia_source WHERE {region}",
+    )
+
+
+def catalog_rows(text, count_text=None):
+    rows = list(csv.DictReader(text.splitlines()))
+    if not rows:
+        raise ValueError("Empty Gaia comparison")
+    if len(rows) >= 2000:
+        # A CSV response alone does not establish that a crowded field is complete.
+        counts = list(csv.reader((count_text or "").splitlines()))
+        if (
+            len(counts) != 2
+            or counts[1] != [str(len(rows))]
+            or len({r["source_id"] for r in rows if r["source_id"]}) != len(rows)
+        ):
+            raise ValueError("Incomplete Gaia catalog")
+    return rows
+
+
 def match_catalog(prepared):
     """Retry a catalog query using the measured positions and WCS alone."""
     w = WCS(fits.Header.fromstring(prepared["wcs"])).celestial
@@ -93,21 +120,33 @@ def match_catalog(prepared):
     epoch = prepared["epoch"]
     ra, dec = w.wcs.crval
     radius = float(np.hypot(*image.shape) * max(abs(w.wcs.cdelt)))
-    query = f"SELECT source_id,ra,dec,pmra,pmdec FROM gaiadr3.gaia_source WHERE 1=CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra},{dec},{radius}))"
+    region = f"1=CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra},{dec},{radius}))"
+    url = catalog_url("source_id,ra,dec,pmra,pmdec", region)
     try:
-        ref, text = snapshot(
-            s.query(
-                "https://gea.esac.esa.int/tap-server/tap/sync",
-                REQUEST="doQuery",
-                LANG="ADQL",
-                FORMAT="csv",
-                QUERY=query,
-            )
-        )
-        rows = list(csv.DictReader(text.splitlines()))
-        if not rows or len(rows) >= 2000:
-            raise ValueError("Missing or possibly truncated Gaia comparison")
-    except (OSError, ValueError, csv.Error) as exc:
+        ref = prepared.get("catalog")
+        if ref and ref["source"] == url:
+            try:
+                text = s.blob(ref).read_text()
+            except (OSError, ValueError):
+                ref = None
+        if not ref or ref["source"] != url:
+            ref, text = snapshot(url)
+            if ref["bytes"] >= 256 * 1024:
+                from . import compact
+
+                compact.on_download(ref)
+        extra = {}
+        count_text = None
+        if len(text.splitlines()) > 2000:
+            prepared = dict(prepared, catalog=ref)
+            extra["gaia_count"], count_text = snapshot(catalog_url("COUNT(*)", region))
+        try:
+            rows = catalog_rows(text, count_text)
+        except ValueError:
+            # A truncated response needs a fresh catalog, not another count.
+            prepared.pop("catalog", None)
+            raise
+    except (OSError, ValueError, KeyError, csv.Error) as exc:
         raise CatalogUnavailable(prepared, exc) from exc
     found = match_positions(w, pos, epoch, rows)
     return dict(
@@ -115,6 +154,7 @@ def match_catalog(prepared):
         stack=np.nan_to_num(image).tolist(),
         pixels=prepared["pixels"],
         gaia=ref,
+        **extra,
     )
 
 
@@ -172,9 +212,10 @@ def faint_peaks(tic, sector, image):
         pixel = w.all_world2pix([[p["ra"], p["dec"]]], 0)[0]
         if not np.linalg.norm(pixel - [p["x"], p["y"]]) < 0.05:
             raise ValueError("Aperture and image coordinates disagree")
-    rows = list(csv.DictReader(s.blob(image["gaia"]).read_text().splitlines()))
-    if not rows or len(rows) >= 2000:
-        raise ValueError("Incomplete Gaia catalog")
+    count = image.get("gaia_count")
+    rows = catalog_rows(
+        s.blob(image["gaia"]).read_text(), s.blob(count).read_text() if count else None
+    )
     bg = np.median(stack)
     scale = max(1e-6, 1.4826 * np.median(abs(stack - bg)))
     pos = []
